@@ -1,0 +1,119 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+venv/
+env/
+ENV/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb_checkpoints/
+
+# Data (NEVER commit PHI/patient data)
+**/data/*
+*.csv
+*.pkl
+*.pickle
+*.h5
+*.hdf5
+*.parquet
+
+# Models
+models/*.pt
+models/*.pth
+models/*.ckpt
+models/*.h5
+
+# Results
+results/*.csv
+results/*.json
+results/*.txt
+
+# Logs
+logs/
+*.log
+
+# TensorBoard
+runs/
+
+# Configuration (contains credentials)
+config.yaml
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# External repositories (clone these separately)
+external/mimic-code/
+external/sepsis3-mimic/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Keep directory structure but not contents
+!data/.gitkeep
+!models/.gitkeep
+!results/.gitkeep
+!logs/.gitkeep
+!figures/.gitkeep
+
+# Task 1 — local cloud credentials and private derivatives
+.venv/
+.env.*
+!.env.example
+.gcloud/
+credentials/
+*credentials*.json
+*service*account*.json
+*key*.json
+*.pem
+*.p12
+*.arrow
+*.feather
+*.parquet.*
+*.csv.*
+*.pkl.*
+*.npz
+*.npy
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.joblib
+/models/*
+/results/*
+/figures/*
+!/models/.gitkeep
+!/results/.gitkeep
+!/figures/.gitkeep
+/notebooks/**/*.ipynb
