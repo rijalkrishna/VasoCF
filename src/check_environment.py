@@ -1,4 +1,4 @@
-"""Verify Task 1 imports and local compute without contacting Google Cloud."""
+"""Verify package imports and local compute without contacting Google Cloud."""
 
 import argparse
 import logging

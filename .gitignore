@@ -91,7 +91,7 @@ temp/
 !logs/.gitkeep
 !figures/.gitkeep
 
-# Task 1 — local cloud credentials and private derivatives
+# Local cloud credentials and private derivatives
 .venv/
 .env.*
 !.env.example

@@ -1,4 +1,4 @@
-"""Smoke tests for device selection and the Task 1 project directories."""
+"""Smoke tests for device selection and the configured project directories."""
 
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch

@@ -1,6 +1,6 @@
 # MIMIC-IV SQL references
 
-Task 1 uses MIMIC-IV [v3.1](https://physionet.org/content/mimiciv/3.1/) on BigQuery. On 2026-12-18 the table `physionet-data.mimiciv_3_1_derived._metadata` reported these build identifiers.
+The project uses MIMIC-IV [v3.1](https://physionet.org/content/mimiciv/3.1/) on BigQuery. On 2026-12-18 the table `physionet-data.mimiciv_3_1_derived._metadata` reported these build identifiers.
 
 | Metadata attribute | Expected value |
 | --- | --- |
@@ -18,14 +18,14 @@ MIT-LCP [documented missing tables in the versioned snapshot](https://github.com
 
 | Reference SQL in the pinned release | Project use |
 | --- | --- |
-| [Suspicion of infection](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/sepsis/suspicion_of_infection.sql) and [Sepsis-3](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/sepsis/sepsis3.sql) | Check the antibiotic, culture and SOFA times against the project's landmark before defining eligibility in Task 2. |
+| [Suspicion of infection](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/sepsis/suspicion_of_infection.sql) and [Sepsis-3](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/sepsis/sepsis3.sql) | Check the antibiotic, culture and SOFA times against the project's landmark before defining cohort eligibility. |
 | [SOFA](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/score/sofa.sql) | Compare time intervals and the rolling score. |
 | [Ventilation](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/treatment/ventilation.sql) | Review interval boundaries and ventilation status. |
 | [Vasoactive agents](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/vasoactive_agent.sql) | Review overlapping infusion intervals and units for the five study agents. |
 
 The configured item IDs agree with the upstream medication scripts for [norepinephrine](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/norepinephrine.sql) (221906), [epinephrine](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/epinephrine.sql) (221289), [vasopressin](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/vasopressin.sql) (222315), [dopamine](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/dopamine.sql) (221662) and [phenylephrine](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/medication/phenylephrine.sql) (221749). Confirm against the live ICU dictionary before extraction. The derived vasopressin rate uses units/hour. The project target is units/minute. Check the source unit before conversion.
 
-Task 1 references upstream SQL by link. Preserve the [MIT copyright and permission notice](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/LICENSE) with any future copies or adaptations. Document changes and develop the study-specific cohort, time windows and features separately. The older sepsis3-mimic implementation is a historical reference for MIMIC-III.
+The project references upstream SQL by link. Preserve the [MIT copyright and permission notice](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/LICENSE) with any future copies or adaptations. Document changes and develop the study-specific cohort, time windows and features separately. The older sepsis3-mimic implementation is a historical reference for MIMIC-III.
 
 For an optional local checkout of the reviewed SQL on a connected computer, run from the project root.
 
