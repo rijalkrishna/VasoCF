@@ -46,6 +46,15 @@ class Config:
                 r"[a-z][a-z0-9-]*[a-z0-9]\.[A-Za-z0-9_]+", name
             ):
                 raise ValueError("Expected a BigQuery project.dataset identifier.")
+        version = self.get("database.mimic_version")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+", version):
+            raise ValueError("Expected a numeric MIMIC-IV release.")
+        release = version.replace(".", "_")
+        for alias in ("hosp", "icu", "derived"):
+            if datasets[alias] != f"physionet-data.mimiciv_{release}_{alias}":
+                raise ValueError(
+                    f"Use the full versioned PhysioNet MIMIC-IV dataset for {alias}."
+                )
         self.access_check_tables()
         if self.get("runtime.device") not in ("auto", "cpu", "mps"):
             raise ValueError("Choose auto, cpu or mps for runtime.device.")
@@ -60,6 +69,44 @@ class Config:
             or len(set(items.values())) != len(items)
         ):
             raise ValueError("Each configured vasopressor needs a distinct item ID.")
+        fluids = self.get("features.crystalloid_itemids")
+        if (
+            not isinstance(fluids, dict)
+            or not fluids
+            or any(not isinstance(k, str) or not k.strip() for k in fluids)
+            or any(type(i) is not int or i <= 0 for i in fluids.values())
+            or len(set(fluids.values())) != len(fluids)
+            or set(fluids.values()).intersection(items.values())
+        ):
+            raise ValueError("Map crystalloid labels to distinct non-drug item IDs.")
+        for key in (
+            "experiment.primary_landmark",
+            "experiment.min_age",
+            "experiment.min_sofa",
+            "experiment.sofa_hours_before_suspicion",
+            "experiment.sofa_hours_after_suspicion",
+            "experiment.fluid_window_hours",
+            "experiment.crystalloid_ml_per_kg",
+            "outcomes.followup_days",
+            "outcomes.death_coverage_years",
+        ):
+            value = self.get(key)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"Set a positive integer for {key}.")
+        if self.get("experiment.fluid_window_hours") > self.get(
+            "experiment.primary_landmark"
+        ):
+            raise ValueError("The fluid window must end by the landmark.")
+        bounds = self.get("reporting.weight_review_kg")
+        if (
+            not isinstance(bounds, list)
+            or len(bounds) != 2
+            or any(type(value) not in (int, float) for value in bounds)
+            or not 0 < bounds[0] < bounds[1] < float("inf")
+        ):
+            raise ValueError(
+                "Set two increasing positive reporting.weight_review_kg bounds."
+            )
 
     def get(self, key_path: str, default: Any = None) -> Any:
         """Return a nested YAML setting by dotted path, or the given default."""

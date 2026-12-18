@@ -60,6 +60,10 @@ runs/
 config.yaml
 .env
 
+# Local project instructions and configuration template
+/AGENTS.md
+/config_template.yaml
+
 # IDE
 .vscode/
 .idea/

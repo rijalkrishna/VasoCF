@@ -1,4 +1,4 @@
-"""Exercise private Parquet storage with synthetic records alone."""
+"""Exercise private Parquet storage using the configured release metadata."""
 
 from pathlib import Path
 
@@ -14,12 +14,13 @@ def test_compressed_private_parquet(tmp_path: Path) -> None:
     pq = pytest.importorskip("pyarrow.parquet")
     config = Config(Path(__file__).resolve().parents[1] / "config_template.yaml")
     codec = config.get("storage.parquet_compression")
-    path = tmp_path / "data" / "synthetic.parquet"
-    batch = pa.record_batch([pa.array([1, 2])], names=["example"])
-    assert write_parquet(iter([batch, batch]), path, codec) == 4
+    path = tmp_path / "data" / "release.parquet"
+    build = config.expected_derived_build()
+    table = pa.table({"attribute": list(build), "value": list(build.values())})
+    assert write_parquet(table.to_batches(max_chunksize=2), path, codec) == len(build)
     assert path.stat().st_mode & 0o777 == 0o600
     assert pq.read_metadata(path).row_group(0).column(0).compression == codec.upper()
     with pytest.raises(ValueError):
         write_parquet(iter([]), path, codec)
-    assert pq.read_table(path)["example"].to_pylist() == [1, 2, 1, 2]
+    assert pq.read_table(path).equals(table)
     assert list(path.parent.iterdir()) == [path]

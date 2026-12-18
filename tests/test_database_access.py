@@ -1,8 +1,8 @@
-"""Offline tests using real BigQuery job settings and synthetic responses."""
+"""Check BigQuery client behavior without constructing patient records."""
 
 from pathlib import Path
 from typing import Iterator, Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, sentinel
 
 import pytest
 from google.api_core.exceptions import Forbidden, NotFound
@@ -18,7 +18,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "config_template.yaml"
 
 @pytest.fixture
 def config() -> Config:
-    """Use the real release pin and a synthetic job project."""
+    """Isolate job settings from the user’s billing account."""
     settings = Config(TEMPLATE)
     settings["database"]["bigquery_project"] = "example-project"
     return settings
@@ -67,7 +67,7 @@ def test_live_checks_validate_columns_cap_jobs_and_discard_sample(
     for name in tables:
         rows = ()
         if name == "hosp.patients":
-            rows = ({"subject_id": "private synthetic sample"},)
+            rows = (sentinel.private_result,)
         elif name == "derived._metadata":
             rows = _metadata(config)
         responses.extend([_job(), _job(rows)])
@@ -75,7 +75,7 @@ def test_live_checks_validate_columns_cap_jobs_and_discard_sample(
     assert check_access(config, logger)
     bigquery.Client.assert_called_once_with(project="example-project", location="US")
     client.close.assert_called_once()
-    assert "private synthetic sample" not in str(logger.mock_calls)
+    assert str(sentinel.private_result) not in str(logger.mock_calls)
     assert len(client.query.call_args_list) == 2 * len(tables)
     for index, name in enumerate(tables):
         dry = client.query.call_args_list[2 * index]
@@ -191,7 +191,7 @@ def test_live_access_distinct_from_release_match(
     metadata[2]["value"] = "a" * 40
     jobs = []
     for name in config.access_check_tables():
-        rows = metadata if name == "derived._metadata" else ({"example": "private"},)
+        rows = metadata if name == "derived._metadata" else (sentinel.private_result,)
         jobs.extend([_job(), _job(rows)])
     client.query.side_effect = jobs
     assert not check_access(config, logger)
@@ -266,7 +266,7 @@ def test_invalid_limits(config: Config, cap: object) -> None:
 
 
 def test_validate_identifiers_and_required_checks(config: Config) -> None:
-    """Configuration must not supply arbitrary SQL or omit the demo tables."""
+    """Configuration must not supply arbitrary SQL or omit the required tables."""
     tables = config.get("database.access_check_tables")
     tables["icu.icustays"].append("stay_id` FROM other")
     with pytest.raises(ValueError, match="columns"):

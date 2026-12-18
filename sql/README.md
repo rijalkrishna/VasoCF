@@ -35,3 +35,34 @@ git -C external/mimic-code rev-parse HEAD
 ```
 
 The checkout should report the reviewed release commit `c7e07560dc847e32cbb0b2890213e8e7cbd8bc7e`. Use `bash scripts/setup_task1.sh --release-only` to verify the BigQuery snapshot independently.
+
+## Landmark cohort queries
+
+These read-only GoogleSQL queries use the full, versioned MIMIC-IV datasets. The [original sepsis3-mimic work](https://github.com/alistairewj/sepsis3-mimic) targets MIMIC-III. This study uses the published MIT-LCP MIMIC-IV concepts linked above and applies its own eligibility rules. The [MIT license](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/LICENSE) credits the MIT Laboratory for Computational Physiology.
+
+| Query | Inputs and result |
+| --- | --- |
+| [Dictionary](cohort/dictionary.sql) | Check the label and source table of each study drug and crystalloid in `d_items` before retrieving clinical records. |
+| [Candidates](cohort/candidates.sql) | Combine adult ICU stays, patients, infection evidence, rolling SOFA and hospital admissions. Limit evidence to the landmark before choosing the earliest qualifying pair. Include follow-up across readmissions. |
+| [Treatments](cohort/treatments.sql) | Identify the earliest eligible administered drug and estimate fluid volume by stay. Aggregate before joining to avoid counting overlapping infection evidence as additional administrations. |
+
+### Interpretation
+
+- The operational study definition requires suspected infection, SOFA ≥2 and vasopressor initiation. Both antibiotic and specimen collection timestamps must be available by hour 24. An earlier suspicion time alone is insufficient. A qualifying SOFA interval ends in the ICU by hour 24 and falls between 48 hours before and 24 hours after suspicion.
+- The [upstream SOFA computation](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/score/sofa.sql) uses chart times. Its interval endpoint cannot verify the storage times of all underlying results. A separate source-level availability audit is needed before claiming point-in-time validation.
+- Vasopressor initiation includes hours 0 and 24. Orders must have a positive rate or a positive bolus amount and be recorded by the landmark. A linked earlier pressor start excludes the stay. Simultaneous starts use the lowest item ID for the displayed drug.
+- The fluid flag measures documentation of at least 30 mL/kg of normal saline or lactated Ringer’s in the first three ICU hours. Completed infusions are prorated to their overlap with that window. Boluses count at their start. The first recorded usable weight on a selected input is used. Missing weights and unquantified events are flagged separately. Fluid and lactate do not determine eligibility.
+- Each patient contributes the earliest qualifying stay. ICU departure or death at the landmark excludes a stay. Date-only deaths on the landmark day are ambiguous and excluded. The primary outcome uses an exact death timestamp when available, otherwise an inclusive calendar-date comparison at day 28. Without a death date, the [MIMIC-IV follow-up convention](https://physionet.org/content/mimiciv/3.1/) uses one year after last discharge. Unknown outcomes stay missing and are excluded from the mortality denominator.
+- The private cohort includes outcomes, discharge and length of stay for reporting. Exclude these from predictors.
+
+### Running locally
+
+With the local configuration and Google Application Default Credentials in place, run the following commands from the project root. Review estimated bytes before the live step. The cap applies to each job. The live command repeats the cost checks and verifies the snapshot and item dictionary. Tests use the existing private extract and do not submit queries.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --dry-run
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --live
+venv/bin/python -m pytest -q -rs tests/test_cohort.py
+```
+
+The extraction writes an owner-only CSV and compressed Parquet in the configured data directory, a JSON summary in the results directory and a timing histogram in the figures directory. Keep these outputs private.
