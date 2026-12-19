@@ -1,10 +1,12 @@
-"""Aggregate study figures for local use."""
+"""Study figures for private local use."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pandas as pd
+
+from ..utils.config import Config
 
 
 def plot_vasopressor_timing(hours: pd.Series, landmark: int, path: Path) -> None:
@@ -34,3 +36,146 @@ def plot_vasopressor_timing(hours: pd.Series, landmark: int, path: Path) -> None
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(frameon=False)
     fig.savefig(path, format="png", dpi=160)
+
+
+def plot_observation_windows(starts: pd.DataFrame, config: Config, path: Path) -> None:
+    """Plot the study schedule and observed examples using only relative hours.
+
+    Args:
+        starts: First administration hour and first visible hourly checkpoint.
+        config: Landmark and outcome assessment settings.
+        path: Private PNG destination.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator
+
+    landmark = config.get("experiment.primary_landmark")
+    stability = config.get("outcomes.stability_icu_hour")
+    sofa = config.get("outcomes.sofa_icu_hour")
+    followup = config.get("outcomes.followup_days")
+    event = starts["event_hour"]
+    midpoint = landmark / 2
+    groups = (
+        ("At admission", event.eq(0)),
+        ("First half", event.gt(0) & event.lt(midpoint)),
+        ("Second half", event.ge(midpoint) & event.lt(landmark)),
+        ("At prediction", event.eq(landmark)),
+    )
+    examples = []
+    for label, select in groups:
+        group = starts.loc[select].sort_values(["event_hour", "icu_hour"])
+        if len(group):
+            row = group.iloc[len(group) // 2]
+            examples.append((label, row["event_hour"], row["icu_hour"]))
+
+    ink, muted, rule = "#152E43", "#455F70", "#CBD8DE"
+    teal, orange = "#006C69", "#B94919"
+    fig = Figure(figsize=(13, 7.4), facecolor="white")
+    fig.text(
+        0.048,
+        0.923,
+        "Observation and prediction windows",
+        size=22,
+        color=ink,
+        weight="bold",
+    )
+    fig.text(
+        0.048,
+        0.867,
+        f"Prediction uses data available by ICU hour {landmark}. "
+        f"Mortality follow-up ends {followup} days later.",
+        size=12,
+        color=muted,
+    )
+    schedule = fig.add_axes([0.09, 0.648, 0.8, 0.19])
+    schedule.set(xlim=(0, 1), ylim=(-1, 1))
+    schedule.axis("off")
+    # Mark the compressed interval between the acute assessments and follow-up.
+    schedule.plot([0, 1], [0, 0], lw=3, color=rule)
+    schedule.plot([0, 0.24], [0, 0], lw=9, color=teal)
+    for x in (0.848, 0.86):
+        schedule.plot([x - 0.005, x + 0.005], [-0.095, 0.095], color="white", lw=6)
+        schedule.plot([x - 0.005, x + 0.005], [-0.095, 0.095], color=muted, lw=1.2)
+    milestones = (
+        (0.0, "ICU admission", "Hour 0"),
+        (0.24, "Prediction", f"Hour {landmark}"),
+        (0.48, "Hemodynamic stability", f"Hour {stability}"),
+        (0.72, "SOFA assessment", f"Hour {sofa}"),
+        (1.0, "Mortality", f"Day {followup} after prediction"),
+    )
+    for x, label, time in milestones:
+        color = teal if x <= 0.24 else ink
+        schedule.plot(
+            x, 0, "o", color=color, ms=11, mec="white", mew=1.5, clip_on=False
+        )
+        schedule.text(x, 0.3, label, ha="center", size=11, color=color, weight="bold")
+        schedule.text(x, -0.48, time, ha="center", color=muted, size=10.5)
+    fig.add_artist(Line2D([0.048, 0.952], [0.631, 0.631], color=rule, lw=1))
+    fig.text(0.048, 0.56, "First vasopressor dose", size=16, weight="bold", color=ink)
+    fig.legend(
+        handles=[
+            Line2D([], [], color=orange, marker="D", ls="", label="Dose started"),
+            Line2D([], [], color=teal, lw=3, marker="o", label="Initiation known"),
+        ],
+        loc="center",
+        bbox_to_anchor=(0.555, 0.572),
+        ncol=2,
+        frameon=False,
+        labelcolor=ink,
+        fontsize=11,
+    )
+    fig.text(
+        0.89,
+        0.56,
+        "Hours since start\nat prediction",
+        ha="center",
+        size=10.5,
+        color=muted,
+        weight="bold",
+    )
+    ax = fig.add_axes([0.2, 0.193, 0.585, 0.327])
+    count = len(examples)
+    ax.set(xlim=(0, landmark), ylim=(-0.5, count - 0.5), yticks=[])
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", color="#E5ECEF", lw=1)
+    ax.tick_params(axis="x", labelsize=10, colors=muted, length=0, pad=6)
+    ax.spines[:].set_visible(False)
+    ax.set_xlabel("Hours from ICU admission", size=11, color=ink, labelpad=6)
+    for i, (label, start, visible) in enumerate(examples):
+        y = count - 1 - i
+        ax.text(
+            -0.26,
+            y,
+            label,
+            transform=ax.get_yaxis_transform(),
+            va="center",
+            color=ink,
+            size=11,
+            weight="bold",
+        )
+        ax.hlines(y, 0, landmark, color=rule, lw=3)
+        ax.hlines(y, visible, landmark, color=teal, lw=4)
+        ax.plot(visible, y, "o", color=teal, ms=11, clip_on=False)
+        ax.plot(start, y, "D", color=orange, ms=7, mec="white", mew=1, clip_on=False)
+        ax.text(
+            1.18,
+            y,
+            f"{landmark-start:.1f} h",
+            transform=ax.get_yaxis_transform(),
+            ha="center",
+            va="center",
+            size=12,
+            weight="bold",
+            color=ink,
+        )
+    fig.text(
+        0.048,
+        0.044,
+        "Each row shows one observed stay. A dose counts at the first hourly "
+        "checkpoint when it has been both given and recorded.",
+        size=10.5,
+        color=muted,
+    )
+    fig.savefig(path, format="png", dpi=180)

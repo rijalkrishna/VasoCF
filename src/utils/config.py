@@ -93,6 +93,8 @@ class Config:
             "experiment.crystalloid_ml_per_kg",
             "outcomes.followup_days",
             "outcomes.death_coverage_years",
+            "outcomes.stability_icu_hour",
+            "outcomes.sofa_icu_hour",
         ):
             value = self.get(key)
             if type(value) is not int or value <= 0:
@@ -101,6 +103,14 @@ class Config:
             "experiment.primary_landmark"
         ):
             raise ValueError("The fluid window must end by the landmark.")
+        if not (
+            self.get("experiment.primary_landmark")
+            < self.get("outcomes.stability_icu_hour")
+            < self.get("outcomes.sofa_icu_hour")
+        ):
+            raise ValueError(
+                "Schedule stability after prediction and SOFA after stability."
+            )
         for key, hours in (("window_hours", 24), ("fio2_lookback_hours", 4)):
             value = self.get(f"sofa_audit.{key}")
             if type(value) is not int or value != hours:

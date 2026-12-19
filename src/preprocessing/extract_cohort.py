@@ -24,6 +24,7 @@ from .cohort import CohortError, add_outcomes, select_index_stays, summarize
 from .review_cohort import load_verified_cohort, review_saved
 from .review_sofa import review_sofa
 from .sofa_audit import audit_sofa
+from .windows import build_windows
 
 
 def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any]]]:
@@ -174,6 +175,11 @@ def main() -> int:
         "--review-local", action="store_true", help="Check the saved cohort offline."
     )
     operation.add_argument(
+        "--build-windows",
+        action="store_true",
+        help="Build observation windows and hourly initiation history offline.",
+    )
+    operation.add_argument(
         "--audit-sofa", action="store_true", help="Check SOFA source timestamps."
     )
     operation.add_argument(
@@ -207,8 +213,9 @@ def main() -> int:
             parser.error(
                 "Use a positive whole GiB amount within the 64-bit byte range."
             )
-    if args.review_local and (args.live or args.dry_run):
-        parser.error("--review-local runs without cloud options.")
+    offline = args.review_local or args.build_windows
+    if offline and (args.live or args.dry_run):
+        parser.error("Local review and window construction run without cloud options.")
     if args.resume_audit and args.live and audit_budget is None:
         parser.error("A live resume requires the original --audit-budget-gib.")
     if args.resume_audit and not args.resume_audit.is_file():
@@ -216,7 +223,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         config = Config(args.config)
-        if not args.review_local:
+        if not offline:
             try:
                 project = config.billing_project()
             except ValueError:
@@ -239,7 +246,19 @@ def main() -> int:
         logging.error("Check local settings and log path (%s).", type(error).__name__)
         return 1
     try:
-        if args.review_local:
+        if args.build_windows:
+            report = build_windows(config)
+            logger.info(
+                f"Saved observation windows for {report['n']:,} stays and "
+                f"{report['hourly_rows']:,} hourly treatment records."
+            )
+            support = report["sofa_support"]
+            logger.info(
+                f"SOFA evidence supported {support['supported']:,}. "
+                f"Unresolved {support['unresolved']:,}. "
+                f"Unaudited {support['unaudited']:,}."
+            )
+        elif args.review_local:
             cohort = load_verified_cohort(config)
             sofa = review_sofa(config, cohort)
             report = review_saved(config, cohort)
@@ -273,6 +292,12 @@ def main() -> int:
         )
         return 1
     except Exception as error:
+        if offline:
+            logger.error(
+                f"Local processing failed ({type(error).__name__}). "
+                "Check the cohort, audit files and output paths."
+            )
+            return 1
         logger.error(
             f"Cohort extraction failed ({type(error).__name__}). "
             "Check the last logged step, ADC, table access and local output paths."

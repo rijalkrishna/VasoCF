@@ -91,6 +91,38 @@ The supplementary `cohort_review_24h.parquet` stores flags keyed by stay. The pr
 
 The weight interval is a sensitivity assumption. These flags do not change cohort membership. Hospital discharge, mortality and quality checks that depend on future events must stay out of predictors.
 
+### Observation and prediction windows
+
+Build the schedule from the saved cohort and replay the local source audit when available. This command runs offline.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-windows
+venv/bin/python -m pytest -q tests/test_windows.py
+```
+
+| Study time | Rule |
+| --- | --- |
+| ICU admission | Start the clock at the exact admission timestamp, including minutes and seconds. |
+| ICU hours 0 through 24 | Include both endpoints. The hourly history contains 25 checkpoints per stay. |
+| ICU hour 24 | Make the prediction and start mortality follow-up. |
+| ICU hours 48 and 72 | Schedule hemodynamic stability at hour 48 and SOFA at hour 72, both measured from admission. |
+| Day 28 after prediction | End mortality follow-up at ICU hour 696. |
+
+The assessment times describe the study schedule. Outcome ascertainment must account for death, discharge and missing measurements before each assessment. A scheduled time alone establishes neither survival nor an observed measurement.
+
+For ICU measurements, match by stay. For hospital labs, match by patient and admission to the selected ICU window. Pass each source through [align_events](../src/preprocessing/windows.py) before aggregation or imputation. It requires both `charttime` and `storetime`, rejects missing times, and excludes events outside the observation interval or recorded after prediction. Assign each accepted result to the first checkpoint at or after both times, measured relative to ICU admission. The treatment history uses administration start as the event time.
+
+| First vasopressor dose | Hourly encoding |
+| --- | --- |
+| At admission | Initiation is visible at hour zero when already recorded. |
+| During observation | Both features remain zero until the first checkpoint where the administration is documented. Elapsed hours then count from the actual start, retaining fractional hours. |
+| Exactly at prediction | A dose recorded by the cutoff contributes an initiation flag of one and zero elapsed hours at the final checkpoint. |
+| Before admission, after prediction or lacking timely documentation | The cohort requires a qualifying first start in the closed window. A missing eligible start in a saved stay stops the build. |
+
+The private `observation_windows_24h.parquet` contains linkage keys, scheduled times and the nullable SOFA evidence flag for sensitivity analyses. An absent full audit leaves support unknown. The private `treatment_history_24h.parquet` uses `stay_id` and `icu_hour` as keys. Its two features are `vasopressor_initiated` and `time_since_treatment_hours`. Initiation records whether a start is known. Determining whether an infusion is currently running requires administration intervals. Keep identifiers, audit flags, future outcomes and calendar dates out of model inputs.
+
+`observation_windows.json` summarizes coverage and recording delays. The private `observation_windows.png` uses relative hours for one observed stay per populated start group. Within each group the diagram selects the middle record ordered by start time and first visible hour.
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.
