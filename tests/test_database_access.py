@@ -299,3 +299,150 @@ def test_no_adc_is_actionable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     log = next((tmp_path / "logs").glob("*.log")).read_text()
     assert "gcloud auth application-default login" in log
     assert "private" not in log
+
+
+def test_audit_budget_enforces_server_limits(config: Config, client: MagicMock) -> None:
+    """Check combined and per-job guards using only client settings and byte counts."""
+    from src.preprocessing.sofa_audit import audit_limits
+
+    default = config.get("database.maximum_bytes_billed")
+    scans = {"small": default // 2, "large": default * 2}
+    budget = default * 4
+    with pytest.raises(QueryLimitError, match="Combined estimate"):
+        audit_limits(scans, sum(scans.values()) - 1, default)
+    limits = audit_limits(scans, budget, default)
+    assert sum(limits.values()) <= budget
+    assert limits["small"] <= default
+    assert limits["large"] >= scans["large"]
+
+    db = MIMICDatabase(config, MagicMock())
+    estimate = _job()
+    estimate.total_bytes_processed = scans["large"]
+    client.query.side_effect = [estimate, _job(), estimate]
+    db.execute_query("SELECT 1", job_limit=limits["large"])
+    settings = client.query.call_args_list[1].kwargs["job_config"]
+    assert settings.maximum_bytes_billed == limits["large"]
+    with pytest.raises(QueryLimitError):
+        db.execute_query("SELECT 1")
+    assert client.query.call_count == 3
+    assert db.limit == default
+
+
+def test_audit_rechecks_changed_scan(config: Config, client: MagicMock) -> None:
+    """An increase after preflight must stop before the paid job."""
+    db = MIMICDatabase(config, MagicMock())
+    estimate = _job()
+    estimate.total_bytes_processed = db.limit
+    client.query.return_value = estimate
+    with pytest.raises(QueryLimitError):
+        db.execute_query("SELECT 1", job_limit=db.limit - 1)
+    client.query.assert_called_once()
+    assert client.query.call_args.kwargs["job_config"].dry_run
+
+
+def _audit_history_inputs(config: Config, client: MagicMock, tmp_path: Path) -> tuple:
+    """Build job metadata from the actual audit settings without reading data."""
+    from src.preprocessing.extract_cohort import _queries
+    from src.preprocessing.sofa_audit import audit_queries
+
+    client.project = config.billing_project()
+    db = MIMICDatabase(config, MagicMock())
+    queries = audit_queries(db, config, _queries(db, config)["candidates"])
+    budget = len(queries) * db.limit
+    lines = [f"2026-12-19 22:40:33,978 - INFO - One-run SOFA budget {budget:,} bytes."]
+    jobs = []
+    for name, (sql, params) in queries.items():
+        lines.append(f"SOFA {name} live cap {db.limit:,} bytes.")
+        settings = bigquery.QueryJobConfig(
+            query_parameters=params,
+            maximum_bytes_billed=db.limit,
+            use_legacy_sql=False,
+        )
+        resource = {
+            "jobReference": {
+                "location": config.get("database.location"),
+                "projectId": config.billing_project(),
+                "jobId": name,
+            },
+            "configuration": settings.to_api_repr(),
+            "status": {"state": "DONE"},
+        }
+        resource["configuration"]["query"]["query"] = sql
+        jobs.append(bigquery.QueryJob.from_api_repr(resource, client))
+    for name in ("components", "infusions", "labs"):
+        lines.append(f"Checking SOFA evidence from {name}.")
+        if name != "labs":
+            lines.append("BigQuery reported 0 bytes billed.")
+    log = tmp_path / "original.log"
+    log.write_text("\n".join(lines), encoding="utf-8")
+    return db, queries, jobs, log, budget
+
+
+def test_status_reads_only_personal_history(
+    config: Config, client: MagicMock, tmp_path: Path
+) -> None:
+    """A history check never fetches results, estimates scans or submits SQL."""
+    from src.preprocessing.sofa_audit import audit_history
+
+    db, queries, jobs, log, budget = _audit_history_inputs(config, client, tmp_path)
+    client.list_jobs.return_value = jobs[:2]
+    found, caps = audit_history(db, db.logger, queries, log, None)
+    assert set(found) == {"components", "infusions"}
+    assert sum(caps.values()) == budget
+    assert client.list_jobs.call_args.kwargs["all_users"] is False
+    assert client.list_jobs.call_args.kwargs["min_creation_time"].tzinfo
+    assert client.list_jobs.call_args.kwargs["timeout"] == db.request_timeout
+    assert len(client.method_calls) == 1
+    assert "SOFA labs — no matching job" in str(db.logger.mock_calls)
+    assert config.billing_project() not in str(db.logger.mock_calls)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["empty", "missing", "duplicate", "pending", "failed", "cap", "params", "budget"],
+)
+def test_unsafe_audit_resume_stops_before_sql(
+    config: Config, client: MagicMock, tmp_path: Path, case: str
+) -> None:
+    """Reject ambiguous recovery before querying the dataset."""
+    from src.preprocessing.cohort import CohortError
+    from src.preprocessing.extract_cohort import run
+
+    db, _, jobs, log, budget = _audit_history_inputs(config, client, tmp_path)
+    jobs = jobs[:3]
+    if case == "empty":
+        jobs = []
+    elif case == "missing":
+        jobs.pop(1)
+    elif case == "duplicate":
+        jobs.append(jobs[0])
+    elif case == "pending":
+        jobs[-1]._properties["status"]["state"] = "RUNNING"
+    elif case == "failed":
+        jobs[-1]._properties["status"]["errorResult"] = {"reason": "private"}
+    elif case == "cap":
+        jobs[-1].configuration.maximum_bytes_billed = db.limit + 1
+    elif case == "params":
+        jobs[-1].configuration.query_parameters = []
+    elif case == "budget":
+        budget += 1
+    client.list_jobs.return_value = jobs
+    with pytest.raises((CohortError, QueryLimitError)):
+        run(config, db.logger, live=True, audit_budget=budget, resume=log)
+    client.query.assert_not_called()
+    client.list_rows.assert_not_called()
+    assert "private" not in str(db.logger.mock_calls)
+
+
+def test_completed_job_result_does_not_resubmit(
+    config: Config, client: MagicMock
+) -> None:
+    """Result timeouts leave the original job available for a history check."""
+    db = MIMICDatabase(config, MagicMock())
+    job = _job()
+    job.result.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        db.query_results(job)
+    assert job.result.call_args.kwargs["timeout"] == db.query_timeout
+    assert job.result.call_args.kwargs["job_retry"] is None
+    client.query.assert_not_called()

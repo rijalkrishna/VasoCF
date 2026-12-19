@@ -66,3 +66,69 @@ venv/bin/python -m pytest -q -rs tests/test_cohort.py
 ```
 
 The extraction writes an owner-only CSV and compressed Parquet in the configured data directory, a JSON summary in the results directory and a timing histogram in the figures directory. Keep these outputs private.
+
+### Reviewing an existing cohort
+
+Use the saved Parquet and summary to check the selected stays without repeating the extraction.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --review-local
+```
+
+The review checks each saved stay against the configured eligibility window, recomputes follow-up and compares the results with the existing export. It cannot reassess earlier stays omitted from the extract. ICU exit and death determine survival at the landmark. Keep a hospital discharge conflict flag for sensitivity analysis because the [MIMIC admissions documentation](https://mimic.mit.edu/docs/iv/modules/hosp/admissions.html) describes discrepancies between discharge and death times.
+
+When both full SOFA audit files are present, `--review-local` also replays the threshold screen. It checks the source build, selected stays, timestamps, component scores and reported totals. A partial audit cannot substitute for the full source checks. The private `sofa_review.json` summarizes supported points, overlapping infusion and renal evidence gaps, and differences in mortality and first vasopressor timing between groups. The outcome is used only for reporting.
+
+The audit examines one selected SOFA endpoint per stay. An infusion gap means the cardiovascular component scored at least two points and the screen found no qualifying infusion at an hourly endpoint. A renal gap means a positive renal component lacked one or both of the required checks. These flags do not establish why evidence was unavailable. Keep unresolved stays identifiable for sensitivity analyses. The review leaves the original cohort unchanged.
+
+The supplementary `cohort_review_24h.parquet` stores flags keyed by stay. The private `cohort_review.json` reports aggregate counts. The original binary fluid proxy records observed attainment. The supplementary `fluid_proxy_reviewed` uses the configured weight review interval and three possible results.
+
+| Value | Interpretation |
+| --- | --- |
+| 1 | Recorded volume already meets the threshold with a weight inside the review interval. Additional unmeasured volume cannot reverse this. |
+| 0 | Recorded volume falls below the threshold, the weight is within range and all selected fluid events were quantified. |
+| Missing | Weight is missing or flagged, or the known volume is below threshold and there is unquantified fluid. |
+
+The weight interval is a sensitivity assumption. These flags do not change cohort membership. Hospital discharge, mortality and quality checks that depend on future events must stay out of predictors.
+
+### Checking SOFA source timestamps
+
+[Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --audit-sofa --dry-run
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --audit-sofa --live
+venv/bin/python -m pytest -q -rs tests/test_cohort.py
+```
+
+Each [audit query](cohort/audit/) uses the candidate query and matches the private extract by stay, landmark, SOFA time and score. The live check reconciles the six published rolling components against the recorded total. It sums supported points at that endpoint using these conservative rules.
+
+- [Infusions](cohort/audit/infusions.sql) support up to two cardiovascular points when a positive rate is active at a rolling hourly endpoint and stored by the landmark. A one-point pressure contribution requires timely mean pressure records.
+- [Laboratory](cohort/audit/labs.sql) and [chart](cohort/audit/charts.sql) checks screen storage times for the component inputs. Renal points require both creatinine and [output](cohort/audit/outputs.sql) checks. GCS screening includes prior charting in the ICU stay.
+- The [blood gas concept](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/bg.sql) can use charted inspired oxygen from the preceding four hours. Screen the specimen, oxygen measurements and charted values, and cap respiratory credit at two points because higher tiers depend on ventilation status.
+
+By default the client skips source reads whose estimates are missing or above the per-job cap. It writes partial results under `sofa_audit_partial` to keep the complete audit files separate.
+
+For a single audit covering every source, specify a combined budget in whole GiB with `--audit-budget-gib`. For example, with a 25 GiB budget, review the preflight before running the second command.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --audit-sofa --audit-budget-gib 25 --dry-run
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --audit-sofa --audit-budget-gib 25 --live
+```
+
+This option permits individual scans above the default within the combined budget for this invocation. The preflight requires estimates for every source and rejects an over-budget total before retrieving records. The client allocates the remaining allowance across queries, keeps the default cap as an upper bound for jobs that already fit and sets [BigQuery’s maximum bytes billed](https://docs.cloud.google.com/bigquery/docs/best-practices-costs) on each live job. Every new invocation has its own budget.
+
+Unchecked components contribute zero supported points. An unresolved stay may still qualify. The audit screens timestamps associated with the published components and does not reconstruct every score or verify when each antibiotic order was entered. Keep the private `sofa_audit_24h.parquet` and `sofa_audit.json` alongside the original extract. Inspect skipped sources and unresolved counts before interpreting the result. Rerun the review after replacing the extract.
+
+### Recovering an interrupted SOFA audit
+
+Use the original budgeted run's log on the same computer, with the same account and billing project. Replace the example filename with the original log. This checks [personal job history](https://docs.cloud.google.com/bigquery/docs/managing-jobs) without running SQL or retrieving patient rows.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml \
+  --resume-audit logs/cohort_extraction_YYYYMMDD_HHMMSS.log
+```
+
+After the original process has exited and the history check succeeds, append `--live --audit-budget-gib 25` if the original budget was 25 GiB. Completed jobs must match the SQL, parameters, location and caps. Recovery reads their existing results and submits only the remaining sources under their original limits. Keep using the first log if interrupted again. Missing billed jobs, ambiguous matches, active jobs and failed jobs block recovery. An unavailable result stops the run without automatically resubmitting that job.
+
+Local settings `database.request_timeout_seconds` and `database.query_timeout_seconds` control API requests and the wait for query results. A client timeout leaves the server status uncertain. Check history before retrying.

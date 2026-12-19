@@ -29,6 +29,10 @@ class Config:
         cap = self.get("database.maximum_bytes_billed")
         if type(cap) is not int or cap <= 0:
             raise ValueError("Set a positive integer database.maximum_bytes_billed.")
+        for key in ("request_timeout_seconds", "query_timeout_seconds"):
+            seconds = self.get(f"database.{key}")
+            if type(seconds) is not int or seconds <= 0:
+                raise ValueError(f"Set a positive integer database.{key}.")
         for key in ("location", "mimic_version", "mimic_code_version"):
             value = self.get(f"database.{key}")
             if not isinstance(value, str) or not value.strip():
@@ -97,6 +101,28 @@ class Config:
             "experiment.primary_landmark"
         ):
             raise ValueError("The fluid window must end by the landmark.")
+        for key, hours in (("window_hours", 24), ("fio2_lookback_hours", 4)):
+            value = self.get(f"sofa_audit.{key}")
+            if type(value) is not int or value != hours:
+                raise ValueError(f"Use the published {hours}-hour interval for {key}.")
+        groups = ("map", "gcs", "blood_gas")
+        for key in (
+            "platelet",
+            "bilirubin",
+            "creatinine",
+            "dobutamine",
+            "chart_fio2",
+            *groups,
+        ):
+            value = self.get(f"sofa_audit.{key}")
+            ids = value if key in groups else [value]
+            if (
+                not isinstance(ids, list)
+                or len(ids) != (3 if key in groups else 1)
+                or any(type(i) is not int or i <= 0 for i in ids)
+                or len(set(ids)) != len(ids)
+            ):
+                raise ValueError(f"Invalid item IDs for sofa_audit.{key}.")
         bounds = self.get("reporting.weight_review_kg")
         if (
             not isinstance(bounds, list)

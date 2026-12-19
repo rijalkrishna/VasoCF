@@ -196,3 +196,146 @@ def test_real_mortality(extract: tuple) -> None:
     assert summary["known_outcomes"] == int(label.count())
     assert summary["deaths"] == int(label.sum())
     assert summary["mortality_rate"] == (float(label.mean()) if label.count() else None)
+
+
+def test_saved_cohort_review(extract: tuple) -> None:
+    """Distinguish incomplete from negative evidence in the private extract."""
+    from src.preprocessing.review_cohort import review_flags
+
+    config, frame, summary = extract
+    flags = review_flags(frame, config)
+    _require(flags.stay_id.eq(frame.stay_id), "Review and cohort stay order differ.")
+    _require(
+        flags.hospital_discharge_conflict.eq(frame.dischtime <= frame.landmark_time),
+        "Hospital timing flags differ.",
+    )
+    proxy = flags.fluid_proxy_reviewed
+    usable = frame.weight_kg.between(*config.get("reporting.weight_review_kg"))
+    enough = frame.crystalloid_ml_per_kg.ge(
+        config.get("experiment.crystalloid_ml_per_kg")
+    )
+    known_positive = usable & enough
+    known_negative = usable & ~enough & frame.unquantified_fluid_events.eq(0)
+    _require(proxy[known_positive].eq(1), "Documented fluid threshold lost.")
+    _require(proxy[known_negative].eq(0), "Complete low volume misclassified.")
+    _require(
+        proxy[~(known_positive | known_negative)].isna(),
+        "Unknown fluid status imputed.",
+    )
+    assert len(flags) == summary["n"]
+
+
+def test_cohort_replay(extract: tuple) -> None:
+    """Reject a review when the configured evidence window conflicts with saved data."""
+    from src.preprocessing.cohort import CohortError
+    from src.preprocessing.review_cohort import load_verified_cohort
+
+    config, frame, _ = extract
+    local = Config(config.config_path)
+    assert len(load_verified_cohort(local)) == len(frame)
+    # Narrow only the study window. All measurements remain from the actual extract.
+    local["experiment"]["sofa_hours_after_suspicion"] = 1
+    with pytest.raises(CohortError, match="landmark evidence|summary"):
+        load_verified_cohort(local)
+
+
+def test_real_sofa_source_review(extract: tuple) -> None:
+    """Check reconciliation and the effect of missing evidence on actual source data."""
+    from src.preprocessing.sofa_audit import KEYS, screen_components
+
+    config, rows, _ = extract
+    hour = config.get("experiment.primary_landmark")
+    path = ROOT / config.get("paths.data_dir") / f"sofa_audit_{hour}h.parquet"
+    report = ROOT / config.get("paths.results_dir") / "sofa_audit.json"
+    if not path.exists() and not report.exists():
+        pytest.skip("Pending the live SOFA source audit.")
+    assert path.stat().st_mode & 0o077 == 0
+    assert report.stat().st_mode & 0o077 == 0
+    flags = pd.read_parquet(path)
+    summary = json.loads(report.read_text(encoding="utf-8"))
+    assert flags[KEYS].equals(rows[KEYS])
+    assert summary["derived_build"] == config.expected_derived_build()
+    assert summary["n"] == len(flags)
+    min_sofa = config.get("experiment.min_sofa")
+    _require(flags.supported_points.between(0, rows.sofa_score), "Invalid point bound.")
+    _require(
+        flags.sofa_threshold_supported.eq(flags.supported_points.ge(min_sofa)),
+        "SOFA support does not match recorded evidence.",
+    )
+    assert summary["supported"] == int(flags.sofa_threshold_supported.sum())
+    assert summary["unresolved"] == len(rows) - summary["supported"]
+    no_sources = flags.drop(columns=flags.filter(regex="_available$").columns)
+    assert not screen_components(no_sources, min_sofa).sofa_threshold_supported.any()
+
+
+def test_sofa_review_replays_and_reconciles_groups(
+    extract: tuple, tmp_path: Path
+) -> None:
+    """Verify group totals and evidence overlaps on the actual selected stays."""
+    from src.preprocessing.review_sofa import review_sofa
+
+    config, cohort, summary = extract
+    results = ROOT / config.get("paths.results_dir")
+    report = results / "sofa_audit.json"
+    hour = config.get("experiment.primary_landmark")
+    data = ROOT / config.get("paths.data_dir")
+    audit = data / f"sofa_audit_{hour}h.parquet"
+    if not report.exists() and not audit.exists():
+        pytest.skip("Pending the live SOFA source audit.")
+    local = Config(ROOT / "config.yaml")
+    local["paths"]["results_dir"] = str(tmp_path)
+    local["paths"]["data_dir"] = str(data)
+    (tmp_path / report.name).write_bytes(report.read_bytes())
+    review = review_sofa(local, cohort)
+    target = tmp_path / "sofa_review.json"
+    assert target.stat().st_mode & 0o077 == 0
+    assert review is not None and review == json.loads(target.read_text())
+    flags = pd.read_parquet(audit)
+    for key in ("n", "known_outcomes", "deaths"):
+        assert review["supported"][key] + review["unresolved"][key] == summary[key]
+    unresolved = ~flags["sofa_threshold_supported"]
+    assert review["unresolved"]["n"] == int(unresolved.sum())
+    assert sum(review["unresolved_by_supported_points"].values()) == int(
+        unresolved.sum()
+    )
+    gaps = review["unresolved_evidence"]
+    assert (
+        gaps["cardiovascular_without_matching_infusion"]
+        + gaps["renal_without_both_checks"]
+        - gaps["both_gaps"]
+        + gaps["neither_gap"]
+    ) == int(unresolved.sum())
+    later = cohort["first_vasopressor_time"] > flags["sofa_time"]
+    cv_gap = (flags["cardiovascular"] >= 2) & ~flags["infusion_available"]
+    assert gaps["first_pressor_after_sofa_among_infusion_gaps"] == int(
+        (unresolved & cv_gap & later).sum()
+    )
+    for group, mask in (("supported", ~unresolved), ("unresolved", unresolved)):
+        rows = cohort.loc[mask]
+        label = rows[f"mortality_{summary['followup_days']}day"]
+        expected = float(label.mean()) if label.count() else None
+        assert review[group]["mortality_rate"] == expected
+
+
+def test_sofa_review_rejects_incomplete_evidence(extract: tuple) -> None:
+    """Reject stale keys, missing checks or totals inconsistent with real evidence."""
+    from src.preprocessing.cohort import CohortError
+    from src.preprocessing.review_sofa import summarize_audit
+
+    config, cohort, _ = extract
+    report = ROOT / config.get("paths.results_dir") / "sofa_audit.json"
+    hour = config.get("experiment.primary_landmark")
+    audit = ROOT / config.get("paths.data_dir") / f"sofa_audit_{hour}h.parquet"
+    if not report.exists() and not audit.exists():
+        pytest.skip("Pending the live SOFA source audit.")
+    meta = json.loads(report.read_text())
+    flags = pd.read_parquet(audit)
+    for other in (flags.iloc[:-1], flags.drop(columns=["output_available"])):
+        with pytest.raises(CohortError):
+            summarize_audit(cohort, other, meta, config)
+    for change in (
+        {"all_sources_checked": False},
+        {"supported": meta["supported"] + 1},
+    ):
+        with pytest.raises(CohortError):
+            summarize_audit(cohort, flags, {**meta, **change}, config)

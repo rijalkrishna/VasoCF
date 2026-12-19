@@ -50,6 +50,9 @@ def select_index_stays(
     landmark = frame["landmark_time"]
     start = frame["intime"]
     experiment = config["experiment"]
+    suspicion = frame["suspected_infection_time"]
+    sofa_offset = frame["sofa_time"] - suspicion
+    infection_start = frame[["antibiotic_time", "culture_time"]].min(axis=1)
     # Catch any drift in the SQL/parameter contract before writing patient rows.
     valid = (
         (landmark == start + pd.Timedelta(hours=experiment["primary_landmark"]))
@@ -59,8 +62,12 @@ def select_index_stays(
         & (frame["vasopressor_storetime"] <= landmark)
         & (frame["antibiotic_time"] <= landmark)
         & (frame["culture_time"] <= landmark)
-        & (frame["suspected_infection_time"] <= landmark)
+        & (suspicion == infection_start)
         & frame["sofa_time"].between(start, landmark)
+        & sofa_offset.between(
+            -pd.Timedelta(hours=experiment["sofa_hours_before_suspicion"]),
+            pd.Timedelta(hours=experiment["sofa_hours_after_suspicion"]),
+        )
         & (frame["sofa_score"] >= experiment["min_sofa"])
     )
     if not valid.fillna(False).all():

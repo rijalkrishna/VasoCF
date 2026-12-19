@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Iterable, Optional, Sequence
@@ -25,10 +26,14 @@ class MIMICDatabase:
     def __init__(self, config: Config, logger: ExperimentLogger) -> None:
         project = config.billing_project()
         from google.cloud import bigquery
+        from google.cloud.bigquery.retry import DEFAULT_RETRY
 
         self.config = config
         self.logger = logger
         self.limit = config.get("database.maximum_bytes_billed")
+        self.request_timeout = config.get("database.request_timeout_seconds")
+        self.query_timeout = config.get("database.query_timeout_seconds")
+        self.retry = DEFAULT_RETRY.with_timeout(self.request_timeout)
         self.client = bigquery.Client(
             project=project, location=config.get("database.location")
         )
@@ -53,45 +58,79 @@ class MIMICDatabase:
             path.read_text(encoding="utf-8"),
         )
 
-    def estimate(self, sql: str, params: Sequence[Any] = ()) -> int:
+    def estimate(
+        self, sql: str, params: Sequence[Any] = (), *, job_limit: Optional[int] = None
+    ) -> int:
         """Validate a single SELECT and estimate bytes without running it."""
         from google.cloud import bigquery
 
+        limit = self.limit if job_limit is None else job_limit
+        if type(limit) is not int or limit <= 0:
+            raise QueryLimitError("A job requires a positive integer byte limit.")
         settings = bigquery.QueryJobConfig(
             use_legacy_sql=False,
             dry_run=True,
             use_query_cache=False,
             query_parameters=list(params),
         )
-        job = self.client.query(sql, job_config=settings)
+        job = self.client.query(
+            sql, job_config=settings, timeout=self.request_timeout, retry=self.retry
+        )
         if job.statement_type != "SELECT":
             raise ValueError("Only a single SELECT is allowed.")
         size = job.total_bytes_processed
         if type(size) is not int or size < 0:
             raise QueryLimitError("BigQuery did not provide a scan estimate.")
-        self.logger.info(f"Estimated scan {size:,} bytes. Job cap {self.limit:,}.")
-        if size > self.limit:
+        self.logger.info(f"Estimated scan {size:,} bytes. Job cap {limit:,}.")
+        if size > limit:
             raise QueryLimitError("Estimated scan exceeds maximum_bytes_billed.")
         return size
 
-    def execute_query(self, sql: str, params: Sequence[Any] = ()) -> Iterable[Any]:
+    def execute_query(
+        self, sql: str, params: Sequence[Any] = (), *, job_limit: Optional[int] = None
+    ) -> Iterable[Any]:
         """Return paged query results only after a successful cost check."""
         from google.cloud import bigquery
 
-        self.estimate(sql, params)
+        limit = self.limit if job_limit is None else job_limit
+        self.estimate(sql, params, job_limit=limit)
         settings = bigquery.QueryJobConfig(
             use_legacy_sql=False,
             use_query_cache=True,
-            maximum_bytes_billed=self.limit,
+            maximum_bytes_billed=limit,
             query_parameters=list(params),
         )
-        job = self.client.query(sql, job_config=settings)
-        rows = job.result()
+        self.logger.info("Submitting capped SELECT to BigQuery.")
+        job = self.client.query(
+            sql,
+            job_config=settings,
+            timeout=self.request_timeout,
+            retry=self.retry,
+            job_retry=None,
+        )
+        self.logger.info("BigQuery accepted the job. Waiting for results.")
+        rows = self.query_results(job)
         if job.total_bytes_billed is not None:
             self.logger.info(
                 f"BigQuery reported {job.total_bytes_billed:,} bytes billed."
             )
         return rows
+
+    def query_jobs_since(self, start: datetime) -> Iterable[Any]:
+        """List only this user's query job metadata in the configured project."""
+        jobs = self.client.list_jobs(
+            min_creation_time=start,
+            all_users=False,
+            timeout=self.request_timeout,
+            retry=self.retry,
+        )
+        for job in jobs:
+            if job.job_type == "query" and not job.dry_run:
+                yield job
+
+    def query_results(self, job: Any) -> Iterable[Any]:
+        """Read a submitted job without automatically starting a replacement."""
+        return job.result(timeout=self.query_timeout, retry=self.retry, job_retry=None)
 
     def check_table_read(self, name: str, dry_run: bool = False) -> bool:
         """Check the same columns in both modes and discard the private sample."""
