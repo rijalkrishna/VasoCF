@@ -24,11 +24,12 @@ from .cohort import CohortError, add_outcomes, select_index_stays, summarize
 from .review_cohort import load_verified_cohort, review_saved
 from .review_sofa import review_sofa
 from .sofa_audit import audit_sofa
-from .windows import build_windows
+from .vital_source import extract_vital_events, vital_query
+from .vitals import build_vitals
+from .windows import build_windows, load_verified_windows
 
 
-def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any]]]:
-    directory = Path(config.get("paths.sql_dir")) / "cohort"
+def _query_parameters(config: Config) -> dict[str, list[Any]]:
     settings = config["experiment"]
     pressors = list(config.get("features.vasopressor_itemids").values())
     fluids = list(config.get("features.crystalloid_itemids").values())
@@ -37,7 +38,7 @@ def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any
         "landmark_hours", "INT64", settings["primary_landmark"]
     )
     scalar = bigquery.ScalarQueryParameter
-    parameters = {
+    return {
         "dictionary": [item_ids],
         "candidates": [
             landmark,
@@ -53,10 +54,50 @@ def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any
             scalar("fluid_hours", "INT64", settings["fluid_window_hours"]),
         ],
     }
+
+
+def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any]]]:
+    directory = Path(config.get("paths.sql_dir")) / "cohort"
     return {
         name: (db.read_sql(directory / f"{name}.sql"), params)
-        for name, params in parameters.items()
+        for name, params in _query_parameters(config).items()
     }
+
+
+def _run_vitals(
+    config: Config, logger: ExperimentLogger, args: argparse.Namespace
+) -> None:
+    windows = load_verified_windows(config)
+    logger.info(f"Verified observation windows for {len(windows):,} stays.")
+    if not args.build_vitals:
+        with MIMICDatabase(config, logger) as db:
+            queries = _queries(db, config)
+            path = Path(config.get("paths.sql_dir")) / "features" / "vitals.sql"
+            query = vital_query(
+                config, queries["candidates"], queries["treatments"], db.read_sql(path)
+            )
+            extract_vital_events(
+                db,
+                query,
+                logger,
+                set(windows["stay_id"]),
+                args.live,
+                args.vitals_budget,
+                args.resume_vitals,
+            )
+        if not args.live:
+            return
+    logger.info("Checking vital sign timestamps and computing hourly features.")
+    report = build_vitals(config, windows)
+    logger.info(
+        f"Saved {report['hourly_rows']:,} private hourly vital sign rows. "
+        f"Stays without timely events {report['stays_without_events']:,}."
+    )
+    for name, counts in report["vital_signs"].items():
+        logger.info(
+            f"{name} — observed {counts['observed']:,}, "
+            f"filled {counts['forward_filled']:,}, unfilled {counts['unfilled']:,}."
+        )
 
 
 def _check_dictionary(rows: Iterable[Any], config: Config) -> None:
@@ -166,6 +207,15 @@ def run(
     )
 
 
+def _budget_bytes(value: str) -> int:
+    size = int(value) * 2**30
+    if not 0 < size < 2**63:
+        raise argparse.ArgumentTypeError(
+            "Use a positive whole GiB amount within the 64-bit byte range."
+        )
+    return size
+
+
 def main() -> int:
     """Run a dry run by default and keep sensitive provider details out of logs."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -180,6 +230,29 @@ def main() -> int:
         help="Build observation windows and hourly initiation history offline.",
     )
     operation.add_argument(
+        "--extract-vitals",
+        action="store_true",
+        help="Estimate vital signs. Add --live to download and build features.",
+    )
+    operation.add_argument(
+        "--resume-vitals",
+        type=Path,
+        metavar="LOG",
+        help="Check a completed vital sign job. Add --live to retry its download.",
+    )
+    operation.add_argument(
+        "--build-vitals",
+        action="store_true",
+        help="Rebuild hourly vital signs offline from private chart events.",
+    )
+    parser.add_argument(
+        "--vitals-budget-gib",
+        dest="vitals_budget",
+        type=_budget_bytes,
+        metavar="GIB",
+        help="Set a one-run cap for the single vital sign SELECT.",
+    )
+    operation.add_argument(
         "--audit-sofa", action="store_true", help="Check SOFA source timestamps."
     )
     operation.add_argument(
@@ -190,7 +263,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--audit-budget-gib",
-        type=int,
+        dest="audit_budget",
+        type=_budget_bytes,
         metavar="GIB",
         help="Set a combined SOFA audit budget for this invocation only.",
     )
@@ -204,18 +278,16 @@ def main() -> int:
         help="Run capped queries and save private outputs.",
     )
     args = parser.parse_args()
-    audit_budget = None
-    if args.audit_budget_gib is not None:
-        if not (args.audit_sofa or args.resume_audit):
-            parser.error("--audit-budget-gib requires --audit-sofa or --resume-audit.")
-        audit_budget = args.audit_budget_gib * 2**30
-        if not 0 < audit_budget < 2**63:
-            parser.error(
-                "Use a positive whole GiB amount within the 64-bit byte range."
-            )
-    offline = args.review_local or args.build_windows
+    audit_budget = args.audit_budget
+    if audit_budget is not None and not (args.audit_sofa or args.resume_audit):
+        parser.error("--audit-budget-gib requires --audit-sofa or --resume-audit.")
+    if args.vitals_budget is not None and not args.extract_vitals:
+        parser.error("--vitals-budget-gib requires --extract-vitals.")
+    if args.resume_vitals and not args.resume_vitals.is_file():
+        parser.error("Supply the original vital sign log file.")
+    offline = args.review_local or args.build_windows or args.build_vitals
     if offline and (args.live or args.dry_run):
-        parser.error("Local review and window construction run without cloud options.")
+        parser.error("Local processing runs without cloud options.")
     if args.resume_audit and args.live and audit_budget is None:
         parser.error("A live resume requires the original --audit-budget-gib.")
     if args.resume_audit and not args.resume_audit.is_file():
@@ -246,7 +318,9 @@ def main() -> int:
         logging.error("Check local settings and log path (%s).", type(error).__name__)
         return 1
     try:
-        if args.build_windows:
+        if args.extract_vitals or args.resume_vitals or args.build_vitals:
+            _run_vitals(config, logger, args)
+        elif args.build_windows:
             report = build_windows(config)
             logger.info(
                 f"Saved observation windows for {report['n']:,} stays and "

@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Union
 
 import yaml
 
+VITAL_SIGNS = ("heart_rate", "map", "sbp", "dbp", "spo2", "temperature", "resp_rate")
+
 
 class Config:
     """Load a full YAML configuration without reading or logging credentials."""
@@ -83,6 +85,7 @@ class Config:
             or set(fluids.values()).intersection(items.values())
         ):
             raise ValueError("Map crystalloid labels to distinct non-drug item IDs.")
+        self._validate_vitals()
         for key in (
             "experiment.primary_landmark",
             "experiment.min_age",
@@ -143,6 +146,37 @@ class Config:
             raise ValueError(
                 "Set two increasing positive reporting.weight_review_kg bounds."
             )
+
+    def _validate_vitals(self) -> None:
+        groups = self.get("features.vital_sign_itemids")
+        if not isinstance(groups, dict) or set(groups) != {
+            *VITAL_SIGNS,
+            "temperature_f",
+        }:
+            raise ValueError("Configure all vital sign item IDs and temperature units.")
+        seen = set()
+        for ids in groups.values():
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or any(type(item) is not int or item <= 0 for item in ids)
+                or len(ids) != len(set(ids))
+                or seen.intersection(ids)
+            ):
+                raise ValueError("Use distinct positive vital sign item IDs.")
+            seen.update(ids)
+        for name in VITAL_SIGNS:
+            bounds = self.get(f"preprocessing.clinical_ranges.{name}")
+            if (
+                not isinstance(bounds, list)
+                or len(bounds) != 2
+                or any(type(x) not in (int, float) for x in bounds)
+                or not 0 < bounds[0] < bounds[1] < float("inf")
+            ):
+                raise ValueError(f"Set increasing positive clinical bounds for {name}.")
+            hours = self.get(f"preprocessing.imputation_limits.{name}")
+            if type(hours) is not int or not 0 <= hours <= 6:
+                raise ValueError(f"Set the {name} fill limit to 0 through 6 hours.")
 
     def get(self, key_path: str, default: Any = None) -> Any:
         """Return a nested YAML setting by dotted path, or the given default."""

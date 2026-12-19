@@ -179,3 +179,117 @@ def plot_observation_windows(starts: pd.DataFrame, config: Config, path: Path) -
         color=muted,
     )
     fig.savefig(path, format="png", dpi=180)
+
+
+def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
+    """Show three observed stays with differing measurement coverage.
+
+    Args:
+        hourly: Stay and hour indexed readings with pre-fill missingness flags.
+        config: ICU prediction horizon in hours.
+        path: Owner-only PNG destination.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator
+
+    labels = {
+        "heart_rate": "Heart rate\nbeats/min",
+        "map": "MAP\nmmHg",
+        "sbp": "SBP\nmmHg",
+        "dbp": "DBP\nmmHg",
+        "spo2": "SpO₂\n%",
+        "temperature": "Temperature\n°C",
+        "resp_rate": "Respiration\nbreaths/min",
+    }
+    flags = hourly[[f"{name}_missing" for name in labels]]
+    coverage = (1 - flags).mean(axis=1).groupby(level="stay_id", sort=False).mean()
+    coverage = coverage.sort_values(kind="stable")
+    positions = sorted({round((len(coverage) - 1) * q) for q in (0.1, 0.5, 0.9)})
+    examples = coverage.iloc[positions]
+    landmark = config.get("experiment.primary_landmark")
+    ink, measured, carried, gap = "#22334A", "#00766D", "#B66219", "#A13854"
+    fig = Figure(figsize=(4 * len(examples) + 1.6, 11.4))
+    axes = fig.subplots(
+        len(labels), len(examples), sharex=True, sharey="row", squeeze=False
+    )
+    fig.subplots_adjust(
+        left=0.12, right=0.98, bottom=0.08, top=0.86, hspace=0.37, wspace=0.10
+    )
+    fig.text(
+        0.04,
+        0.958,
+        "Vital signs during ICU observation",
+        size=20,
+        color=ink,
+        weight="bold",
+    )
+    fig.text(
+        0.04,
+        0.926,
+        "Each column shows one stay. Coverage is measured before forward fill.",
+        color=ink,
+        size=11,
+    )
+    for col, (stay, fraction) in enumerate(examples.items()):
+        sample = hourly.xs(stay, level="stay_id")
+        hours = sample.index
+        axes[0, col].set_title(
+            f"Stay {col + 1}   ·   {fraction:.0%} observed",
+            color=ink,
+            weight="bold",
+            pad=12,
+        )
+        for row, (name, label) in enumerate(labels.items()):
+            ax = axes[row, col]
+            values = sample[name]
+            missing = sample[f"{name}_missing"].astype(bool)
+            ax.plot(hours, values, lw=1.1, color="#ABBCCB")
+            ax.plot(hours, values.where(~missing), "o", ms=4.5, color=measured)
+            ax.plot(hours, values.where(missing), "s", ms=4, mfc="white", mec=carried)
+            gaps = hours[values.isna()]
+            ax.plot(
+                gaps,
+                [0.035] * len(gaps),
+                "|",
+                ms=7,
+                color=gap,
+                transform=ax.get_xaxis_transform(),
+                clip_on=False,
+            )
+            ax.set_xlim(-0.5, landmark + 0.5)
+            ax.margins(y=0.21)
+            ax.set_axisbelow(True)
+            ax.grid(axis="y", color="#E5EBF0")
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=3))
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.spines["bottom"].set_color("#CAD4DA")
+            ax.tick_params(colors=ink, length=0, labelsize=9)
+            if col == 0:
+                ax.set_ylabel(
+                    label, rotation=0, ha="right", va="center", labelpad=12, color=ink
+                )
+    axes[-1, 0].set_xticks(sorted({round(landmark * i / 6) for i in range(7)}))
+    fig.supxlabel("Hours since ICU admission", y=0.026, color=ink)
+    keys = [
+        Line2D([], [], ls="", marker="o", color=measured, label="Observed mean"),
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker="s",
+            color=carried,
+            mfc="white",
+            label="Carried forward",
+        ),
+        Line2D([], [], ls="", marker="|", ms=10, color=gap, label="Still missing"),
+    ]
+    fig.legend(
+        handles=keys,
+        loc="upper right",
+        bbox_to_anchor=(0.986, 0.986),
+        ncol=3,
+        frameon=False,
+        labelcolor=ink,
+    )
+    fig.savefig(path, format="png", dpi=160)

@@ -123,6 +123,81 @@ The private `observation_windows_24h.parquet` contains linkage keys, scheduled t
 
 `observation_windows.json` summarizes coverage and recording delays. The private `observation_windows.png` uses relative hours for one observed stay per populated start group. Within each group the diagram selects the middle record ordered by start time and first visible hour.
 
+### Hourly vital signs
+
+Build the observation windows first. The [vital sign query](features/vitals.sql)
+reuses the candidate and treatment queries to select the same index stays.
+It sends study parameters to BigQuery without sending local identifiers.
+The left join preserves stays with no timely readings. The local process
+checks the returned stay set against the saved cohort before publishing features.
+
+Use the [MIT-LCP vital sign item groups](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/measurement/vitalsign.sql)
+in `features.vital_sign_itemids`. The last column gives this study's inclusive
+`preprocessing.clinical_ranges` in the output units.
+
+| Feature | ICU item IDs | Accepted values |
+| --- | --- | --- |
+| `heart_rate` | 220045 | 20–300 beats/min |
+| `map` | 220052, 220181, 225312 | 20–200 mmHg |
+| `sbp` | 220050, 220179, 225309 | 40–300 mmHg |
+| `dbp` | 220051, 220180, 225310 | 20–200 mmHg |
+| `spo2` | 220277 | 50–100% |
+| `temperature` | 223762 in °C, `temperature_f` 223761 in °F | 30–45 °C after conversion |
+| `resp_rate` | 220210, 224690 | 5–60 breaths/min |
+
+The study uses [chart and entry times](https://mimic.mit.edu/docs/iv/modules/icu/chartevents.html)
+from `chartevents`. An observation must occur from ICU admission through the
+landmark, including both endpoints. Both timestamps must exist and be at or
+before the checkpoint. Each reading enters exactly one mean, at the first
+eligible checkpoint. A reading at hour 2.3 recorded at hour 3.1 enters the
+hour 4 mean. Convert Fahrenheit to Celsius and remove out-of-range values
+before averaging. Each valid reading has equal weight across item IDs and
+download batches.
+
+For every sign, `<feature>_missing` is 1 when that checkpoint had no valid
+reading, including when a prior mean fills the gap. `preprocessing.imputation_limits`
+defaults to six subsequent checkpoints per sign. Fill only within the same
+stay. Leading gaps and longer gaps remain null. A value first available at
+hour 4 can carry through hour 10 if no newer value arrives.
+
+Start with a dry run. It checks one SELECT including cohort selection.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --extract-vitals --dry-run
+```
+
+If the estimate fits the configured cap, replace `--dry-run` with `--live`.
+If it exceeds the cap, review the estimate and choose a whole GiB allowance.
+Pass `--vitals-budget-gib N` with the chosen number on the dry run and on the
+live invocation. It applies to this SELECT only. No SOFA audit allowance
+carries over. The live command first saves the private source, then builds
+the following local files for a 24-hour landmark.
+
+| Private file | Contents |
+| --- | --- |
+| `data/vital_events_24h.parquet` | Source stay keys, item IDs, timestamps, numerical values and release metadata |
+| `data/vital_signs_24h.parquet` | Hours 0 through 24 keyed by `stay_id` and `icu_hour`, seven features and seven missingness flags |
+| `results/vital_signs.json` | Measurement, range, delay, aggregation and fill counts |
+| `figures/vital_signs.png` | Relative-hour traces from stays near the 10th, 50th and 90th percentiles of observed coverage |
+
+Once the source is saved, rebuild locally and verify it with no cloud access.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-vitals
+venv/bin/python -m pytest -q -rs tests/test_windows.py tests/test_vitals.py
+```
+
+If the first download was interrupted, run the following with the original
+log on the same computer, account and job project. It checks personal job
+metadata. Add `--live` to retrieve an existing completed result and build
+features. Recovery requires a unique match for the query, parameters,
+location and cap. It never submits a replacement SELECT.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml \
+  --resume-vitals logs/cohort_extraction_YYYYMMDD_HHMMSS.log
+```
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.
