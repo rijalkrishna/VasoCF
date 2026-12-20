@@ -321,3 +321,89 @@ def _plot_measurements(
         labelcolor=ink,
     )
     fig.savefig(path, format="png", dpi=160)
+
+
+def plot_medications(hourly: pd.DataFrame, config: Config, path: Path) -> None:
+    """Plot selected real treatment timelines without identifiers or dates.
+
+    Args:
+        hourly: Medication and volume features indexed by stay and ICU hour.
+        config: Study landmark and medication names.
+        path: Staged private PNG destination.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+
+    landmark = config.get("experiment.primary_landmark")
+    last = hourly.xs(landmark, level="icu_hour")
+    starts = (landmark - last.time_since_treatment_hours).sort_values(kind="stable")
+    drugs = list(config.get("features.vasopressor_itemids"))
+    names = [*drugs, *config.get("features.medication_groups")]
+    fig = Figure(figsize=(14, 7.5))
+    fig.subplots_adjust(
+        left=0.125, right=0.98, top=0.84, bottom=0.16, wspace=0.17, hspace=0.11
+    )
+    panels = fig.subplots(2, 3, sharex=True, height_ratios=[1.25, 1])
+    fig.suptitle(
+        "Vasopressor timing and recorded fluid balance", weight="bold", size=17
+    )
+    lines = {
+        "cumulative_input_ml": ("Input", "#216DAB"),
+        "cumulative_output_ml": ("Output", "#AE5616"),
+        "fluid_balance_ml": ("Net", "#126E64"),
+    }
+    handles = [
+        Line2D([], [], ls="", marker="s", color="#19756E", label="Running"),
+        Line2D([], [], ls="", marker=".", color="#17283F", label="New record"),
+        Line2D([], [], ls="--", color="#87438D", label="First dose"),
+        *(
+            Line2D([], [], color=color, lw=2, label=label)
+            for label, color in lines.values()
+        ),
+    ]
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        ncol=len(handles),
+        frameon=False,
+        borderaxespad=1.0,
+    )
+    for col, quantile in enumerate((0.2, 0.5, 0.8)):
+        index = round((len(starts) - 1) * quantile)
+        sample = hourly.loc[starts.index[index]]
+        start = starts.iloc[index]
+        top, bottom = panels[:, col]
+        top.set_title(f"First dose at {start:.1f} h", loc="left", weight="bold", pad=12)
+        for row, name in enumerate(names):
+            active = sample.index[sample[f"{name}_active"].eq(1)]
+            recorded = sample.index[sample[f"{name}_recorded"].eq(1)]
+            top.scatter(active, [row] * len(active), marker="s", s=72, color="#19756E")
+            top.scatter(recorded, [row] * len(recorded), s=10, color="#17283F")
+        top.set_yticks(
+            range(len(names)), [n.capitalize() for n in names] if col == 0 else []
+        )
+        top.set_ylim(len(names) - 0.5, -0.5)
+        top.grid(axis="y", color="#E0E6ED")
+        top.axhline(len(drugs) - 0.5, color="#8096A4", lw=1)
+        bottom.axhline(0, color="#A8B6BE", lw=1)
+        for name, (label, color) in lines.items():
+            bottom.step(
+                sample.index,
+                sample[name] / 1000,
+                where="post",
+                color=color,
+                label=label,
+                lw=2,
+            )
+        bottom.set_xlabel("Hours since ICU admission")
+        bottom.set_xlim(-0.6, landmark + 0.6)
+        bottom.set_xticks(sorted({round(landmark * i / 6) for i in range(7)}))
+        if col == 0:
+            bottom.set_ylabel("Recorded volume (L)")
+        for ax in (top, bottom):
+            ax.set_axisbelow(True)
+            ax.grid(axis="x", color="#E0E6ED")
+            ax.axvline(start, ls="--", color="#87438D", lw=1.4)
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.tick_params(length=0, pad=6)
+    fig.savefig(path, format="png", dpi=160)

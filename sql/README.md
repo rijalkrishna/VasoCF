@@ -265,6 +265,74 @@ For the 24-hour landmark, the private outputs are `data/lab_events_24h.parquet`,
 `icu_hour` keys as vital signs and treatment history. Keep specimen IDs
 and timestamps in the source file only.
 
+### Hourly medications and recorded fluid balance
+
+[Medication and volume SQL](features/medications.sql) reuses the index-stay
+selection. It combines ICU [input records](https://mimic.mit.edu/docs/iv/modules/icu/inputevents.html)
+and [output records](https://mimic.mit.edu/docs/iv/modules/icu/outputevents.html)
+in one capped query. Estimate the scan before a new download. The example
+live command allows up to 2 GiB for that SELECT only. Review the estimate
+and choose the cap for your run.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --extract-medications --dry-run
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --extract-medications --medications-budget-gib 2 --live
+```
+
+For a download interruption, use `--resume-medications LOG` with the
+original live log to check the completed job and append `--live` to retrieve
+its existing results. After the private source has been saved, rebuild offline.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-medications
+venv/bin/python -m pytest -q -rs tests/test_medications.py
+```
+
+Each stay has one row at admission and each subsequent whole hour through
+the landmark. The first usable checkpoint is the first one at or after
+both the administration or measurement and its storage time.
+
+- `vasopressor_status` indicates a documented infusion running at that
+  checkpoint. A start is inclusive and a stop is exclusive. The five
+  `*_active` flags identify agents. `*_recorded` marks a newly available
+  administration record, including boluses, changes and courses that ended
+  between checkpoints. Sedatives, opioids and inotropes have the same two
+  flags by group. The configured labels match the first word of the
+  lowercased ICU input dictionary label.
+- A zero status can also mean a course finished between checkpoints or
+  documentation arrived too late to observe a running infusion. The private
+  report separates these cases for stays with no active checkpoints. This
+  retrospective review never changes an earlier feature.
+- `vasopressor_initiated` includes eligible boluses and stays on after a
+  stop. `time_since_treatment_hours` is zero before initiation is known.
+  It uses the earliest start documented **by that checkpoint**. A delayed
+  earlier record may extend elapsed time when it arrives. Use these columns
+  for the combined feature table. The earlier treatment-history file tracks
+  only the cohort's first administration and may miss other records that
+  became available sooner.
+- Concurrent `*_rate` values sum within each drug. Vasopressin uses units/min
+  and the other agents use mcg/kg/min. Weight-dependent conversions use
+  weight on the same record. An inactive rate is zero. An unsupported
+  active rate leaves the total missing.
+- `cumulative_input_ml` counts positive mL or L components, including
+  solutions and boluses. Infusions crossing admission contribute only
+  the in-window portion. While running, only a documented volumetric rate
+  accrues volume. `input_volume_pending` flags incomplete rate information.
+  A final amount replaces the running estimate only after completion and
+  documentation. Late records can change the cumulative estimate.
+- `cumulative_output_ml` includes recorded signed volumes such as urine
+  and drains. GU irrigant item 227488 contributes to intake, consistent
+  with the direction used by the [MIT-LCP urine concept](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/urine_output.sql).
+  `fluid_balance_ml` is recorded input minus output. Check `input_documented`
+  and `output_documented` before interpreting zeros. Unmeasured losses and
+  records without usable units cannot be inferred.
+
+At 24 hours the private outputs are `data/medication_events_24h.parquet`,
+`data/medications_24h.parquet`, `results/medications.json` and
+`figures/medications.png`. The plot selects stays near the 20th, 50th and
+80th percentiles of first administration time. The dashed line marks the
+actual start. Markers show what was documented at each checkpoint.
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.

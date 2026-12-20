@@ -95,6 +95,7 @@ class Config:
             or set(fluids.values()).intersection(items.values())
         ):
             raise ValueError("Map crystalloid labels to distinct non-drug item IDs.")
+        self._validate_medications()
         self._validate_measurements()
         for key in (
             "experiment.primary_landmark",
@@ -156,6 +157,33 @@ class Config:
             raise ValueError(
                 "Set two increasing positive reporting.weight_review_kg bounds."
             )
+
+    def _validate_medications(self) -> None:
+        expected = {
+            drug: "units/min" if drug == "vasopressin" else "mcg/kg/min"
+            for drug in self.get("features.vasopressor_itemids")
+        }
+        if self.get("features.dose_units") != expected:
+            raise ValueError("Check the standardized vasopressor rate units.")
+        groups = self.get("features.medication_groups")
+        if (
+            not isinstance(groups, dict)
+            or set(groups) != {"sedative", "opioid", "inotrope"}
+            or any(
+                not isinstance(group, list) or not group for group in groups.values()
+            )
+        ):
+            raise ValueError("Configure the ICU co-medication groups.")
+        names = [name for group in groups.values() for name in group]
+        if (
+            any(not isinstance(s, str) or not re.fullmatch("[a-z]+", s) for s in names)
+            or len(set(names)) != len(names)
+            or set(names).intersection(expected)
+        ):
+            raise ValueError("Use distinct lowercase co-medication names.")
+        irrigant = self.get("features.irrigant_input_itemid")
+        if type(irrigant) is not int or irrigant <= 0:
+            raise ValueError("Configure the GU irrigant input item ID.")
 
     def _validate_measurements(self) -> None:
         groups = self.get("features.vital_sign_itemids")

@@ -93,6 +93,7 @@ class MeasurementSource:
     label: str
     item_key: str
     fields: tuple[str, ...]
+    extra_keys: tuple[str, ...] = ()
 
     def path(self, config: Config) -> Path:
         """Locate the timestamped source for the configured prediction horizon."""
@@ -109,6 +110,8 @@ class MeasurementSource:
             "landmark": config.get("experiment.primary_landmark"),
             "itemids": config.get(self.item_key),
         }
+        if self.extra_keys:
+            settings["selection"] = {key: config.get(key) for key in self.extra_keys}
         return json.dumps(settings, sort_keys=True).encode()
 
     def batches(self, config: Config) -> Iterator[pa.RecordBatch]:

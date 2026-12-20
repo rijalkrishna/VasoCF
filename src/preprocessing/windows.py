@@ -85,7 +85,14 @@ def align_events(events: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFrame:
     times = ["charttime", "storetime"]
     if not set(times).issubset(events):
         raise CohortError("Events require both charttime and storetime.")
-    fields = ("itemid", "valuenum", "valueuom", "specimen_id", "is_arterial")
+    fields = (
+        "itemid",
+        "valuenum",
+        "valueuom",
+        "specimen_id",
+        "is_arterial",
+        "source_row",
+    )
     values = [key for key in fields if key in events]
     link = keys if "stay_id" in keys else [*keys, "stay_id"]
     bounds = windows[[*link, "observation_start", "observation_end", "prediction_time"]]

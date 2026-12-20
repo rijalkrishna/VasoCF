@@ -23,6 +23,8 @@ from ..utils.storage import private_output, write_parquet
 from .cohort import CohortError, add_outcomes, select_index_stays, summarize
 from .lab_source import LABS, lab_query
 from .labs import build_labs
+from .medication_source import MEDICATIONS, medication_query
+from .medications import build_medications
 from .review_cohort import load_verified_cohort, review_saved
 from .review_sofa import review_sofa
 from .sofa_audit import audit_sofa
@@ -66,20 +68,22 @@ def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any
     }
 
 
+MEASUREMENTS = {
+    "vitals": (VITALS, vital_query, "vital sign"),
+    "labs": (LABS, lab_query, "laboratory"),
+    "medications": (MEDICATIONS, medication_query, "medication and fluid"),
+}
+
+
 def _run_measurements(
-    config: Config, logger: ExperimentLogger, args: argparse.Namespace
+    config: Config, logger: ExperimentLogger, args: argparse.Namespace, name: str
 ) -> None:
     windows = load_verified_windows(config)
     logger.info(f"Verified observation windows for {len(windows):,} stays.")
-    if args.extract_labs or args.resume_labs or args.build_labs:
-        source, compose, build = LABS, lab_query, build_labs
-        budget, resume = args.labs_budget, args.resume_labs
-        features, label = "labs", "lab"
-    else:
-        source, compose, build = VITALS, vital_query, build_vitals
-        budget, resume = args.vitals_budget, args.resume_vitals
-        features, label = "vital_signs", "vital sign"
-    if not (args.build_vitals or args.build_labs):
+    source, compose, label = MEASUREMENTS[name]
+    budget = getattr(args, f"{name}_budget")
+    resume = getattr(args, f"resume_{name}")
+    if not getattr(args, f"build_{name}"):
         with MIMICDatabase(config, logger) as db:
             queries = _queries(db, config)
             path = (
@@ -94,6 +98,17 @@ def _run_measurements(
         if not args.live:
             return
     logger.info(f"Checking {label} timestamps and computing hourly features.")
+    if source is MEDICATIONS:
+        report = build_medications(config, windows)
+        logger.info(
+            f"Saved {report['hourly_rows']:,} private hourly medication rows. "
+            f"Active vasopressor checkpoints {report['active_checkpoints']:,}. "
+            f"Stays without recorded outputs {report['stays_without_output']:,}."
+        )
+        return
+    build, features = (
+        (build_labs, "labs") if source is LABS else (build_vitals, "vital_signs")
+    )
     report = build(config, windows)
     logger.info(
         f"Saved {report['hourly_rows']:,} private hourly {label} rows. "
@@ -235,7 +250,7 @@ def main() -> int:
         action="store_true",
         help="Build observation windows and hourly initiation history offline.",
     )
-    for name, label in (("vitals", "vital sign"), ("labs", "laboratory")):
+    for name, (_, _, label) in MEASUREMENTS.items():
         operation.add_argument(
             f"--extract-{name}",
             action="store_true",
@@ -288,17 +303,19 @@ def main() -> int:
     audit_budget = args.audit_budget
     if audit_budget is not None and not (args.audit_sofa or args.resume_audit):
         parser.error("--audit-budget-gib requires --audit-sofa or --resume-audit.")
-    if args.vitals_budget is not None and not args.extract_vitals:
-        parser.error("--vitals-budget-gib requires --extract-vitals.")
-    if args.resume_vitals and not args.resume_vitals.is_file():
-        parser.error("Supply the original vital sign log file.")
-    if args.labs_budget is not None and not args.extract_labs:
-        parser.error("--labs-budget-gib requires --extract-labs.")
-    if args.resume_labs and not args.resume_labs.is_file():
-        parser.error("Supply the original laboratory log file.")
-    offline = (
-        args.review_local or args.build_windows or args.build_vitals or args.build_labs
-    )
+    selected = None
+    offline = args.review_local or args.build_windows
+    for name, (_, _, label) in MEASUREMENTS.items():
+        extract = getattr(args, f"extract_{name}")
+        resume = getattr(args, f"resume_{name}")
+        build = getattr(args, f"build_{name}")
+        if getattr(args, f"{name}_budget") is not None and not extract:
+            parser.error(f"--{name}-budget-gib requires --extract-{name}.")
+        if resume and not resume.is_file():
+            parser.error(f"Supply the original {label} log file.")
+        if extract or resume or build:
+            selected = name
+            offline = offline or build
     if offline and (args.live or args.dry_run):
         parser.error("Local processing runs without cloud options.")
     if args.resume_audit and args.live and audit_budget is None:
@@ -331,15 +348,8 @@ def main() -> int:
         logging.error("Check local settings and log path (%s).", type(error).__name__)
         return 1
     try:
-        if (
-            args.extract_vitals
-            or args.resume_vitals
-            or args.build_vitals
-            or args.extract_labs
-            or args.resume_labs
-            or args.build_labs
-        ):
-            _run_measurements(config, logger, args)
+        if selected:
+            _run_measurements(config, logger, args, selected)
         elif args.build_windows:
             report = build_windows(config)
             logger.info(
