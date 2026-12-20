@@ -189,10 +189,6 @@ def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
         config: ICU prediction horizon in hours.
         path: Owner-only PNG destination.
     """
-    from matplotlib.figure import Figure
-    from matplotlib.lines import Line2D
-    from matplotlib.ticker import MaxNLocator
-
     labels = {
         "heart_rate": "Heart rate\nbeats/min",
         "map": "MAP\nmmHg",
@@ -202,6 +198,37 @@ def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
         "temperature": "Temperature\n°C",
         "resp_rate": "Respiration\nbreaths/min",
     }
+    _plot_measurements(hourly, config, path, labels, "Vital signs", "Observed mean")
+
+
+def plot_lab_values(hourly: pd.DataFrame, config: Config, path: Path) -> None:
+    """Plot observed lab medians, carried values and remaining gaps in real stays."""
+    labels = {
+        "lactate": "Lactate\nmmol/L",
+        "creatinine": "Creatinine\nmg/dL",
+        "wbc": "WBC\n10³/µL",
+        "platelet": "Platelets\n10³/µL",
+        "bilirubin": "Bilirubin\nmg/dL",
+        "ph": "Blood pH",
+        "pao2": "PaO₂\nmmHg",
+        "fio2": "FiO₂\nfraction",
+        "pao2_fio2": "PaO₂/FiO₂\nmmHg",
+    }
+    _plot_measurements(hourly, config, path, labels, "Lab values", "Observed median")
+
+
+def _plot_measurements(
+    hourly: pd.DataFrame,
+    config: Config,
+    path: Path,
+    labels: dict[str, str],
+    title: str,
+    observed_label: str,
+) -> None:
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator
+
     flags = hourly[[f"{name}_missing" for name in labels]]
     coverage = (1 - flags).mean(axis=1).groupby(level="stay_id", sort=False).mean()
     coverage = coverage.sort_values(kind="stable")
@@ -209,7 +236,8 @@ def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
     examples = coverage.iloc[positions]
     landmark = config.get("experiment.primary_landmark")
     ink, measured, carried, gap = "#22334A", "#00766D", "#B66219", "#A13854"
-    fig = Figure(figsize=(4 * len(examples) + 1.6, 11.4))
+    height = round(2.3 + 1.3 * len(labels), 1)
+    fig = Figure(figsize=(4 * len(examples) + 1.6, height))
     axes = fig.subplots(
         len(labels), len(examples), sharex=True, sharey="row", squeeze=False
     )
@@ -219,7 +247,7 @@ def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
     fig.text(
         0.04,
         0.958,
-        "Vital signs during ICU observation",
+        f"{title} during ICU observation",
         size=20,
         color=ink,
         weight="bold",
@@ -272,7 +300,7 @@ def plot_vital_signs(hourly: pd.DataFrame, config: Config, path: Path) -> None:
     axes[-1, 0].set_xticks(sorted({round(landmark * i / 6) for i in range(7)}))
     fig.supxlabel("Hours since ICU admission", y=0.026, color=ink)
     keys = [
-        Line2D([], [], ls="", marker="o", color=measured, label="Observed mean"),
+        Line2D([], [], ls="", marker="o", color=measured, label=observed_label),
         Line2D(
             [],
             [],

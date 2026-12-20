@@ -21,10 +21,12 @@ from ..utils import Config, ExperimentLogger, MIMICDatabase
 from ..utils.database import QueryLimitError, ReleaseMismatchError
 from ..utils.storage import private_output, write_parquet
 from .cohort import CohortError, add_outcomes, select_index_stays, summarize
+from .lab_source import LABS, lab_query
+from .labs import build_labs
 from .review_cohort import load_verified_cohort, review_saved
 from .review_sofa import review_sofa
 from .sofa_audit import audit_sofa
-from .vital_source import extract_vital_events, vital_query
+from .vital_source import VITALS, vital_query
 from .vitals import build_vitals
 from .windows import build_windows, load_verified_windows
 
@@ -64,36 +66,40 @@ def _queries(db: MIMICDatabase, config: Config) -> dict[str, tuple[str, list[Any
     }
 
 
-def _run_vitals(
+def _run_measurements(
     config: Config, logger: ExperimentLogger, args: argparse.Namespace
 ) -> None:
     windows = load_verified_windows(config)
     logger.info(f"Verified observation windows for {len(windows):,} stays.")
-    if not args.build_vitals:
+    if args.extract_labs or args.resume_labs or args.build_labs:
+        source, compose, build = LABS, lab_query, build_labs
+        budget, resume = args.labs_budget, args.resume_labs
+        features, label = "labs", "lab"
+    else:
+        source, compose, build = VITALS, vital_query, build_vitals
+        budget, resume = args.vitals_budget, args.resume_vitals
+        features, label = "vital_signs", "vital sign"
+    if not (args.build_vitals or args.build_labs):
         with MIMICDatabase(config, logger) as db:
             queries = _queries(db, config)
-            path = Path(config.get("paths.sql_dir")) / "features" / "vitals.sql"
-            query = vital_query(
+            path = (
+                Path(config.get("paths.sql_dir")) / "features" / f"{source.stem}s.sql"
+            )
+            query = compose(
                 config, queries["candidates"], queries["treatments"], db.read_sql(path)
             )
-            extract_vital_events(
-                db,
-                query,
-                logger,
-                set(windows["stay_id"]),
-                args.live,
-                args.vitals_budget,
-                args.resume_vitals,
+            source.extract(
+                db, query, logger, set(windows.stay_id), args.live, budget, resume
             )
         if not args.live:
             return
-    logger.info("Checking vital sign timestamps and computing hourly features.")
-    report = build_vitals(config, windows)
+    logger.info(f"Checking {label} timestamps and computing hourly features.")
+    report = build(config, windows)
     logger.info(
-        f"Saved {report['hourly_rows']:,} private hourly vital sign rows. "
+        f"Saved {report['hourly_rows']:,} private hourly {label} rows. "
         f"Stays without timely events {report['stays_without_events']:,}."
     )
-    for name, counts in report["vital_signs"].items():
+    for name, counts in report[features].items():
         logger.info(
             f"{name} — observed {counts['observed']:,}, "
             f"filled {counts['forward_filled']:,}, unfilled {counts['unfilled']:,}."
@@ -229,29 +235,30 @@ def main() -> int:
         action="store_true",
         help="Build observation windows and hourly initiation history offline.",
     )
-    operation.add_argument(
-        "--extract-vitals",
-        action="store_true",
-        help="Estimate vital signs. Add --live to download and build features.",
-    )
-    operation.add_argument(
-        "--resume-vitals",
-        type=Path,
-        metavar="LOG",
-        help="Check a completed vital sign job. Add --live to retry its download.",
-    )
-    operation.add_argument(
-        "--build-vitals",
-        action="store_true",
-        help="Rebuild hourly vital signs offline from private chart events.",
-    )
-    parser.add_argument(
-        "--vitals-budget-gib",
-        dest="vitals_budget",
-        type=_budget_bytes,
-        metavar="GIB",
-        help="Set a one-run cap for the single vital sign SELECT.",
-    )
+    for name, label in (("vitals", "vital sign"), ("labs", "laboratory")):
+        operation.add_argument(
+            f"--extract-{name}",
+            action="store_true",
+            help=f"Estimate the {label} query. Add --live to build features.",
+        )
+        operation.add_argument(
+            f"--resume-{name}",
+            type=Path,
+            metavar="LOG",
+            help=f"Check a completed {label} job. Add --live to retry its download.",
+        )
+        operation.add_argument(
+            f"--build-{name}",
+            action="store_true",
+            help=f"Rebuild hourly {label} features from the private extract offline.",
+        )
+        parser.add_argument(
+            f"--{name}-budget-gib",
+            dest=f"{name}_budget",
+            type=_budget_bytes,
+            metavar="GIB",
+            help=f"Set a one-run cap for the single {label} SELECT.",
+        )
     operation.add_argument(
         "--audit-sofa", action="store_true", help="Check SOFA source timestamps."
     )
@@ -285,7 +292,13 @@ def main() -> int:
         parser.error("--vitals-budget-gib requires --extract-vitals.")
     if args.resume_vitals and not args.resume_vitals.is_file():
         parser.error("Supply the original vital sign log file.")
-    offline = args.review_local or args.build_windows or args.build_vitals
+    if args.labs_budget is not None and not args.extract_labs:
+        parser.error("--labs-budget-gib requires --extract-labs.")
+    if args.resume_labs and not args.resume_labs.is_file():
+        parser.error("Supply the original laboratory log file.")
+    offline = (
+        args.review_local or args.build_windows or args.build_vitals or args.build_labs
+    )
     if offline and (args.live or args.dry_run):
         parser.error("Local processing runs without cloud options.")
     if args.resume_audit and args.live and audit_budget is None:
@@ -318,8 +331,15 @@ def main() -> int:
         logging.error("Check local settings and log path (%s).", type(error).__name__)
         return 1
     try:
-        if args.extract_vitals or args.resume_vitals or args.build_vitals:
-            _run_vitals(config, logger, args)
+        if (
+            args.extract_vitals
+            or args.resume_vitals
+            or args.build_vitals
+            or args.extract_labs
+            or args.resume_labs
+            or args.build_labs
+        ):
+            _run_measurements(config, logger, args)
         elif args.build_windows:
             report = build_windows(config)
             logger.info(

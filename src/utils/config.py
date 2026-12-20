@@ -8,6 +8,16 @@ from typing import Any, Dict, List, Union
 import yaml
 
 VITAL_SIGNS = ("heart_rate", "map", "sbp", "dbp", "spo2", "temperature", "resp_rate")
+LAB_TESTS = (
+    "lactate",
+    "creatinine",
+    "wbc",
+    "platelet",
+    "bilirubin",
+    "ph",
+    "pao2",
+    "fio2",
+)
 
 
 class Config:
@@ -85,7 +95,7 @@ class Config:
             or set(fluids.values()).intersection(items.values())
         ):
             raise ValueError("Map crystalloid labels to distinct non-drug item IDs.")
-        self._validate_vitals()
+        self._validate_measurements()
         for key in (
             "experiment.primary_landmark",
             "experiment.min_age",
@@ -147,7 +157,7 @@ class Config:
                 "Set two increasing positive reporting.weight_review_kg bounds."
             )
 
-    def _validate_vitals(self) -> None:
+    def _validate_measurements(self) -> None:
         groups = self.get("features.vital_sign_itemids")
         if not isinstance(groups, dict) or set(groups) != {
             *VITAL_SIGNS,
@@ -165,7 +175,18 @@ class Config:
             ):
                 raise ValueError("Use distinct positive vital sign item IDs.")
             seen.update(ids)
-        for name in VITAL_SIGNS:
+        labs = self.get("features.lab_itemids")
+        if (
+            not isinstance(labs, dict)
+            or set(labs) != {*LAB_TESTS, "specimen"}
+            or any(type(item) is not int or item <= 0 for item in labs.values())
+            or len(set(labs.values())) != len(labs)
+        ):
+            raise ValueError("Configure distinct positive lab and specimen item IDs.")
+        duration = self.get("preprocessing.imputation_limits.labs_max_hours")
+        if type(duration) is not int or not 0 <= duration <= 24:
+            raise ValueError("Set the lab fill limit to 0 through 24 hours.")
+        for name in (*VITAL_SIGNS, *LAB_TESTS):
             bounds = self.get(f"preprocessing.clinical_ranges.{name}")
             if (
                 not isinstance(bounds, list)
@@ -174,6 +195,9 @@ class Config:
                 or not 0 < bounds[0] < bounds[1] < float("inf")
             ):
                 raise ValueError(f"Set increasing positive clinical bounds for {name}.")
+        if self.get("preprocessing.clinical_ranges.fio2")[1] > 1:
+            raise ValueError("Configure FiO2 as a fraction up to 1.")
+        for name in VITAL_SIGNS:
             hours = self.get(f"preprocessing.imputation_limits.{name}")
             if type(hours) is not int or not 0 <= hours <= 6:
                 raise ValueError(f"Set the {name} fill limit to 0 through 6 hours.")

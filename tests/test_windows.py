@@ -11,7 +11,7 @@ import pytest
 
 from src.preprocessing.cohort import CohortError
 from src.preprocessing.review_cohort import load_verified_cohort
-from src.preprocessing.vital_source import _checked_batches
+from src.preprocessing.measurement_source import _checked_batches
 from src.preprocessing.windows import (
     align_events,
     fill_hourly,

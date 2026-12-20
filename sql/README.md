@@ -198,6 +198,73 @@ venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml \
   --resume-vitals logs/cohort_extraction_YYYYMMDD_HHMMSS.log
 ```
 
+### Hourly laboratory values
+
+The [lab query](features/labs.sql) matches the selected ICU stays to
+[hospital lab records](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html)
+by both patient and admission. Results without a matching admission are
+excluded. Collection must fall within the closed observation interval and
+storage must occur by prediction. Each value enters the first hourly
+checkpoint at or after both collection and storage. A left join preserves
+the full set of stay keys.
+
+Set the following item IDs under `features.lab_itemids`. The final column
+shows the study's inclusive `preprocessing.clinical_ranges` after conversion.
+
+| Feature | Item ID | Unit | Study filter |
+| --- | --- | --- | --- |
+| `lactate` | 50813 | mmol/L | 0.5–20 |
+| `creatinine` | 50912 | mg/dL | 0.1–15 |
+| `wbc` | 51301 | 10³/µL | 0.1–100 |
+| `platelet` | 51265 | 10³/µL | 1–1,000 |
+| `bilirubin` | 50885 | mg/dL, total | 0.1–50 |
+| `ph` | 50820 | blood gas pH | 6.5–8.0 |
+| `pao2` | 50821 | mmHg, arterial | 10–800 |
+| `fio2` | 50816 | fraction | 0.21–1.0 |
+| `specimen` | 52033 | blood gas specimen type | arterial confirmation only |
+
+The mappings follow MIT-LCP's [blood gas](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/measurement/bg.sql),
+[chemistry](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/measurement/chemistry.sql),
+[complete blood count](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/measurement/complete_blood_count.sql)
+and [enzyme](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/measurement/enzyme.sql)
+queries. Numeric conversions include [laboratory SI factors](https://www.labcorp.com/test-menu/resources/si-unit-conversion-table)
+and [pressure conversion](https://physics.nist.gov/PhysRefData/wavenum/html/appendix.html).
+Check unusable values and units in the private report. Unitless pH and FiO₂
+are accepted for their specific items. FiO₂ can be recorded as a fraction
+or percentage. Oxygen flow in L/min is excluded.
+
+PaO₂ becomes visible when the pressure and an arterial specimen annotation
+are both available. The derived `pao2_fio2` feature divides PaO₂ by the
+oxygen fraction on the same specimen and stay, once both are known.
+The query uses laboratory FiO₂ only. Each hourly ratio is the median of
+the newly available specimen ratios. Independently compute the median of
+each measured feature. Set `<feature>_missing` before carrying values within
+the stay for up to `preprocessing.imputation_limits.labs_max_hours` (24 by
+default). Leading gaps remain null.
+
+After building the observation windows, estimate the single SELECT.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --extract-labs --dry-run
+```
+
+Review the estimate before using `--live` in place of `--dry-run`. If needed,
+give this query a one-run allowance with `--labs-budget-gib N` in whole GiB.
+For an interrupted download, use `--resume-labs LOG` with the original
+extraction log to check the completed job. Add `--live` to retrieve its
+existing results. Once the source is saved, rebuild and test offline.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-labs
+venv/bin/python -m pytest -q -rs tests/test_windows.py tests/test_labs.py
+```
+
+For the 24-hour landmark, the private outputs are `data/lab_events_24h.parquet`,
+`data/lab_values_24h.parquet`, `results/lab_values.json` and
+`figures/lab_values.png`. The feature table uses the same `stay_id` and
+`icu_hour` keys as vital signs and treatment history. Keep specimen IDs
+and timestamps in the source file only.
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.
