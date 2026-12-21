@@ -147,6 +147,7 @@ class Config:
                 or len(set(ids)) != len(ids)
             ):
                 raise ValueError(f"Invalid item IDs for sofa_audit.{key}.")
+        self._validate_sofa_features()
         bounds = self.get("reporting.weight_review_kg")
         if (
             not isinstance(bounds, list)
@@ -157,6 +158,42 @@ class Config:
             raise ValueError(
                 "Set two increasing positive reporting.weight_review_kg bounds."
             )
+
+    def _validate_sofa_features(self) -> None:
+        chart = self.get("sofa_features.chart")
+        if (
+            not isinstance(chart, dict)
+            or set(chart) != {"peep", "mode", "hamilton", "device"}
+            or not isinstance(chart["peep"], list)
+            or len(chart["peep"]) != 2
+        ):
+            raise ValueError("Configure PEEP, ventilator modes and oxygen device IDs.")
+        ids = [
+            *chart["peep"],
+            chart["mode"],
+            chart["hamilton"],
+            chart["device"],
+            self.get("sofa_audit.chart_fio2"),
+            *self.get("sofa_audit.gcs"),
+        ]
+        urine = self.get("sofa_features.urine")
+        for items in (ids, urine):
+            if (
+                not isinstance(items, list)
+                or any(type(item) is not int or item <= 0 for item in items)
+                or len(set(items)) != len(items)
+            ):
+                raise ValueError("Configure distinct positive SOFA source item IDs.")
+        if self.get("features.irrigant_input_itemid") not in urine or len(urine) < 2:
+            raise ValueError("Include urinary output and GU irrigant in SOFA items.")
+        for key, maximum in (
+            ("support_gap_hours", 14),
+            ("setting_max_hours", 4),
+            ("gcs_lookback_hours", 6),
+        ):
+            limit = self.get(f"sofa_features.{key}")
+            if type(limit) is not int or not 1 <= limit <= maximum:
+                raise ValueError(f"Choose 1 through {maximum} hours for {key}.")
 
     def _validate_medications(self) -> None:
         expected = {

@@ -407,3 +407,95 @@ def plot_medications(hourly: pd.DataFrame, config: Config, path: Path) -> None:
             ax.spines[["top", "right", "left"]].set_visible(False)
             ax.tick_params(length=0, pad=6)
     fig.savefig(path, format="png", dpi=160)
+
+
+def plot_sofa(hourly: pd.DataFrame, landmark: int, path: Path) -> None:
+    """Show three private stays at admission, first hour and prediction.
+
+    Args:
+        hourly: SOFA point values on the verified hourly grid.
+        landmark: Prediction time in hours.
+        path: Private staged PNG path.
+    """
+    import numpy as np
+    from matplotlib.colors import ListedColormap
+    from matplotlib.figure import Figure
+
+    labels = {
+        "respiration": "Respiratory",
+        "coagulation": "Coagulation",
+        "liver": "Liver",
+        "cardiovascular": "Cardiovascular",
+        "cns": "Neurologic",
+        "renal": "Renal",
+    }
+    first = hourly.xs(1, level="icu_hour")
+    last = hourly.xs(landmark, level="icu_hour")
+    pool = last.loc[first.sofa_score.notna(), "sofa_score"].dropna()
+    if len(pool) < 3:
+        pool = last.sofa_score.dropna()
+    pool = pool.sort_values(kind="stable")
+    examples = [pool.index[round((len(pool) - 1) * q)] for q in (0.2, 0.5, 0.8)]
+    baseline = hourly.xs(0, level="icu_hour").sofa_score.dropna()
+    observed = baseline.index.intersection(last.sofa_score.dropna().index)
+    if len(observed) and not observed.isin(examples).any():
+        examples[0] = observed[0]
+    fig = Figure(figsize=(12, 6.6))
+    axes = fig.subplots(1, 3)
+    fig.subplots_adjust(left=0.14, right=0.98, bottom=0.20, top=0.78, wspace=0.12)
+    fig.suptitle(
+        "SOFA components during ICU observation", weight="bold", size=17, y=0.96
+    )
+    fig.text(
+        0.5,
+        0.88,
+        "Each score uses evidence available by the named checkpoint.",
+        ha="center",
+    )
+    palette = ListedColormap(["#E0F1EE", "#ABDAD4", "#62B8B3", "#166B71", "#133F54"])
+    palette.set_bad("#F0F1F4")
+    for col, (ax, stay) in enumerate(zip(axes, examples)):
+        sample = hourly.loc[stay].loc[[0, 1, landmark]]
+        points = (
+            sample[[f"sofa_{k}" for k in labels]]
+            .to_numpy(dtype=float, na_value=np.nan)
+            .T
+        )
+        ax.imshow(points, cmap=palette, vmin=0, vmax=4, aspect="auto")
+        ax.set_title(f"Stay {col+1}", pad=10, weight="bold", loc="left")
+        ax.set_yticks(range(len(labels)), list(labels.values()) if col == 0 else [])
+        ax.set_xticks(range(3), ["Admission", "Hour 1", f"Hour {landmark}"])
+        ax.tick_params(length=0, pad=7)
+        ax.spines[:].set_visible(False)
+        for (row, x), point in np.ndenumerate(points):
+            ax.text(
+                x,
+                row,
+                "—" if np.isnan(point) else str(int(point)),
+                ha="center",
+                va="center",
+                color="white" if point >= 3 else "#143246",
+                weight="bold",
+            )
+        for x, score in enumerate(sample.sofa_score):
+            ax.text(
+                x,
+                -0.16,
+                "—" if pd.isna(score) else str(int(score)),
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                weight="bold",
+                size=12,
+            )
+        if not col:
+            ax.text(
+                -0.06, -0.16, "Total", transform=ax.transAxes, ha="right", weight="bold"
+            )
+    fig.text(
+        0.5,
+        0.04,
+        "—  Unavailable     ·     Partial totals sum observed components only.",
+        ha="center",
+        color="#41536A",
+    )
+    fig.savefig(path, format="png", dpi=160)

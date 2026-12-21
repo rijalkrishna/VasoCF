@@ -27,7 +27,9 @@ from .medication_source import MEDICATIONS, medication_query
 from .medications import build_medications
 from .review_cohort import load_verified_cohort, review_saved
 from .review_sofa import review_sofa
+from .sofa import build_sofa
 from .sofa_audit import audit_sofa
+from .sofa_source import SOFA, sofa_query
 from .vital_source import VITALS, vital_query
 from .vitals import build_vitals
 from .windows import build_windows, load_verified_windows
@@ -72,6 +74,7 @@ MEASUREMENTS = {
     "vitals": (VITALS, vital_query, "vital sign"),
     "labs": (LABS, lab_query, "laboratory"),
     "medications": (MEDICATIONS, medication_query, "medication and fluid"),
+    "sofa": (SOFA, sofa_query, "SOFA and ventilation"),
 }
 
 
@@ -81,13 +84,17 @@ def _run_measurements(
     windows = load_verified_windows(config)
     logger.info(f"Verified observation windows for {len(windows):,} stays.")
     source, compose, label = MEASUREMENTS[name]
+    if source is SOFA and config.get("experiment.primary_landmark") != config.get(
+        "sofa_audit.window_hours"
+    ):
+        raise CohortError("SOFA feature extraction requires the 24-hour landmark.")
     budget = getattr(args, f"{name}_budget")
     resume = getattr(args, f"resume_{name}")
     if not getattr(args, f"build_{name}"):
         with MIMICDatabase(config, logger) as db:
             queries = _queries(db, config)
             path = (
-                Path(config.get("paths.sql_dir")) / "features" / f"{source.stem}s.sql"
+                Path(config.get("paths.sql_dir")) / "features" / f"{source.command}.sql"
             )
             query = compose(
                 config, queries["candidates"], queries["treatments"], db.read_sql(path)
@@ -98,6 +105,19 @@ def _run_measurements(
         if not args.live:
             return
     logger.info(f"Checking {label} timestamps and computing hourly features.")
+    if source is SOFA:
+        report = build_sofa(config, windows)
+        checks = report["reference"]
+        logger.info(
+            f"Verified {checks['hourly_rows']:,} published SOFA rows and "
+            f"{checks['complete_windows']:,} complete rolling windows."
+        )
+        logger.info(
+            f"Saved {report['hourly_rows']:,} hourly SOFA and ventilation rows. "
+            f"Admission changes available for {report['delta_available']:,} stays. "
+            f"Changes from hour 1 for {report['first_hour_change_available']:,}."
+        )
+        return
     if source is MEDICATIONS:
         report = build_medications(config, windows)
         logger.info(

@@ -95,6 +95,11 @@ class MeasurementSource:
     fields: tuple[str, ...]
     extra_keys: tuple[str, ...] = ()
 
+    @property
+    def command(self) -> str:
+        """Return the CLI and SQL name for this measurement source."""
+        return self.stem if self.stem == "sofa" else f"{self.stem}s"
+
     def path(self, config: Config) -> Path:
         """Locate the timestamped source for the configured prediction horizon."""
         landmark = config.get("experiment.primary_landmark")
@@ -119,7 +124,7 @@ class MeasurementSource:
         path = self.path(config)
         if not path.is_file():
             raise CohortError(
-                f"Missing private source. Run --extract-{self.stem}s first."
+                f"Missing private source. Run --extract-{self.command} first."
             )
         with pq.ParquetFile(path) as source:
             metadata = source.schema_arrow.metadata or {}
@@ -167,7 +172,7 @@ class MeasurementSource:
             batches(), self.path(config), config.get("storage.parquet_compression")
         )
         logger.info(
-            f"Saved the private source. Use --build-{self.stem}s to rebuild offline."
+            f"Saved the private source. Use --build-{self.command} to rebuild offline."
         )
 
     def extract(
@@ -210,7 +215,7 @@ class MeasurementSource:
                 db.estimate(*query, job_limit=cap)
             except QueryLimitError:
                 logger.info(
-                    f"Review the estimate before using --{self.stem}s-budget-gib."
+                    f"Review the estimate before using --{self.command}-budget-gib."
                 )
                 raise
             if not live:

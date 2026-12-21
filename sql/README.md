@@ -333,6 +333,76 @@ At 24 hours the private outputs are `data/medication_events_24h.parquet`,
 80th percentiles of first administration time. The dashed line marks the
 actual start. Markers show what was documented at each checkpoint.
 
+### Hourly SOFA scores and ventilation parameters
+
+[SOFA and ventilation SQL](features/sofa.sql) combines two separate row types
+in one capped query using the same index-stay selection: published hourly rows
+from `derived.sofa` (with `itemid` null, retained strictly for independent
+scoring checks) and reduced ICU `chartevents` rows for Glasgow Coma Scale,
+oxygen delivery device, ventilator mode, Hamilton mode, charted FiO₂ and PEEP.
+Categorical chart strings are mapped to study support classes before transfer.
+
+The feature rules follow MIT-LCP's
+[SOFA](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/score/sofa.sql),
+[GCS](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/gcs.sql),
+[oxygen delivery](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/oxygen_delivery.sql),
+[ventilator settings](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/ventilator_setting.sql),
+[ventilation](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/treatment/ventilation.sql)
+and
+[urine output](https://github.com/MIT-LCP/mimic-code/blob/v3.0.1/mimic-iv/concepts/measurement/urine_output.sql)
+concepts, while reconstructing model inputs strictly from raw events stored
+at or before each hourly checkpoint:
+
+- **Configured inputs** — `sofa_features.chart` selects PEEP (`220339`,
+  `224700`), ventilator mode (`223849`), Hamilton mode (`229314`) and oxygen
+  delivery device (`226732`). `sofa_audit` supplies GCS (`220739`, `223900`,
+  `223901`), charted FiO₂ (`223835`), MAP, platelet, bilirubin, creatinine,
+  dobutamine and blood gas items. `sofa_features.urine` selects the 12 urine
+  output and GU irrigant items (item `227488` subtracts as inflow).
+- **Point-in-time GCS and gas exchange** — GCS uses the worst visible total
+  with a 6-hour prior-component lookback (`verbal = 'No Response-ETT'` maps to
+  `0` and scores `15`). Arterial PaO₂ uses same-specimen laboratory FiO₂ first,
+  otherwise the most recent visible charted FiO₂ within 4 hours before the
+  draw, stratified by whether invasive support was active at draw time.
+- **Ventilation settings and device resets** — Support states expire after
+  `sofa_features.support_gap_hours` (14 hours). Tracheostomy alone leaves
+  mechanical and noninvasive ventilation flags missing. Carried FiO₂ and PEEP
+  expire after `sofa_features.setting_max_hours` (4 hours), on any documented
+  device category change, on `none` (FiO₂) or on non-pressure support (`high_flow`,
+  `oxygen`, `none` for PEEP); a fresh reading at the transition timestamp takes
+  precedence.
+- **Cardiovascular and renal evidence** — Vasopressor and dobutamine rates come
+  from the saved medication extract, sampled at hourly endpoints strictly after
+  start and at or before stop, normalized to the configured units. Urine output
+  uses only timely urine items with the published 22–30 hour duration gate.
+- **Totals and endpoints** — Component scores are nullable (`0–4`) when
+  unobserved; `sofa_score` sums observed components only when at least one
+  component exists (`sofa_components_observed`). `delta_sofa` subtracts exact
+  admission (`icu_hour = 0`) from the landmark, while
+  `delta_sofa_from_first_hour` compares hour 1 to the landmark separately.
+- **Reference comparison** — Every published `derived.sofa` row is rescored
+  independently from its own inputs, and complete 24-hour rolling windows are
+  verified against `sofa_24hours`. Landmark comparisons align only exact
+  `endtime == prediction_time` rows because the published series uses a
+  different clock and lacks underlying `storetime` filters.
+
+Estimate the query before any new download. Use `--sofa-budget-gib N` only for
+an approved one-run allowance above the 1 GiB default, or `--resume-sofa LOG`
+to recover an interrupted completed job. Once the source is saved, rebuild and
+test offline.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --extract-sofa --dry-run
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-sofa
+venv/bin/python -m pytest -q -rs tests/test_sofa.py
+```
+
+For a 24-hour landmark, the private outputs are `data/sofa_events_24h.parquet`,
+`data/sofa_ventilation_24h.parquet`, `data/sofa_endpoints_24h.parquet`,
+`results/sofa_ventilation.json` and `figures/sofa_ventilation.png`. The figure
+shows three de-identified stays at admission, hour 1 and prediction, marking
+missing components explicitly.
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.
