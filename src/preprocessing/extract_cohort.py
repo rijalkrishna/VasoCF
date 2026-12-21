@@ -30,6 +30,7 @@ from .review_sofa import review_sofa
 from .sofa import build_sofa
 from .sofa_audit import audit_sofa
 from .sofa_source import SOFA, sofa_query
+from .timeseries import build_timeseries
 from .vital_source import VITALS, vital_query
 from .vitals import build_vitals
 from .windows import build_windows, load_verified_windows
@@ -270,6 +271,11 @@ def main() -> int:
         action="store_true",
         help="Build observation windows and hourly initiation history offline.",
     )
+    operation.add_argument(
+        "--build-timeseries",
+        action="store_true",
+        help="Merge verified hourly feature tables into a raw time-series offline.",
+    )
     for name, (_, _, label) in MEASUREMENTS.items():
         operation.add_argument(
             f"--extract-{name}",
@@ -324,7 +330,7 @@ def main() -> int:
     if audit_budget is not None and not (args.audit_sofa or args.resume_audit):
         parser.error("--audit-budget-gib requires --audit-sofa or --resume-audit.")
     selected = None
-    offline = args.review_local or args.build_windows
+    offline = args.review_local or args.build_windows or args.build_timeseries
     for name, (_, _, label) in MEASUREMENTS.items():
         extract = getattr(args, f"extract_{name}")
         resume = getattr(args, f"resume_{name}")
@@ -370,6 +376,19 @@ def main() -> int:
     try:
         if selected:
             _run_measurements(config, logger, args, selected)
+        elif args.build_timeseries:
+            report = build_timeseries(config)
+            mismatches = report["treatment_history_crosscheck"][
+                "landmark_initiated_mismatches"
+            ]
+            logger.info(
+                f"Saved unified time series with tensor shape "
+                f"{tuple(report['tensor_shape'])} across {report['n']:,} stays."
+            )
+            logger.info(
+                f"Sequence lengths unique={report['sequence_lengths']['unique']}. "
+                f"Landmark timing mismatches={mismatches}."
+            )
         elif args.build_windows:
             report = build_windows(config)
             logger.info(

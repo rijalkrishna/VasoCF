@@ -403,6 +403,43 @@ For a 24-hour landmark, the private outputs are `data/sofa_events_24h.parquet`,
 shows three de-identified stays at admission, hour 1 and prediction, marking
 missing components explicitly.
 
+### Unified hourly time-series construction
+
+Once the vital sign, laboratory, medication and SOFA/ventilation hourly tables
+are built, merge them offline onto the verified `(stay_id, icu_hour)` grid.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --build-timeseries
+venv/bin/python -m pytest -q -rs tests/test_timeseries.py
+```
+
+The builder ([timeseries.py](../src/preprocessing/timeseries.py)) enforces exact
+index equality, consecutive checkpoints from hour `0` through the landmark,
+zero duplicate or datetime columns, and exclusion of identifiers, demographics,
+outcomes, future assessment dates, cohort-level timing summaries, endpoint
+tables and SOFA audit flags.
+
+- **Treatment timing source** — Uses `medications_24h.parquet` for
+  `vasopressor_initiated`, `vasopressor_status` and
+  `time_since_treatment_hours`, cross-checked against
+  `treatment_history_24h.parquet` (confirming zero landmark mismatches and no
+  regressions where a later dose was recorded before the chronologically first
+  dose).
+- **Separated modalities and missingness** — Keeps laboratory `fio2` distinct
+  from charted `ventilator_fio2`, preserves all pre-fill binary `*_missing`
+  flags, expands `ventilation_status` into mutually exclusive one-hot columns
+  plus `vent_status_unknown` for post-fill nulls, and leaves residual gaps as
+  `NaN` in the raw tensor so population-level imputation is deferred to the
+  training split.
+- **Outputs** — For a 24-hour landmark, writes private owner-only files:
+  `data/time_series_24h.parquet` (unified 80-column table),
+  `data/sequence_metadata_24h.parquet` (per-stay sequence lengths and coverage
+  counts), `data/time_series_tensor_24h.pt` (`float32` tensor `[N, T, F]`,
+  boolean `valid_mask`, `stay_ids`, `hours`, `sequence_lengths`,
+  `feature_names`, `feature_groups`), `results/time_series.json` and
+  `figures/time_series_overview.png` (three de-identified stays aligned on
+  relative hours).
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.

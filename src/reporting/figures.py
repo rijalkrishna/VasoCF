@@ -499,3 +499,168 @@ def plot_sofa(hourly: pd.DataFrame, landmark: int, path: Path) -> None:
         color="#41536A",
     )
     fig.savefig(path, format="png", dpi=160)
+
+
+def plot_time_series(hourly: pd.DataFrame, landmark: int, path: Path) -> None:
+    """Plot aligned multi-modal hourly trajectories for three de-identified stays.
+
+    Args:
+        hourly: Unified hourly features indexed by stay_id and icu_hour.
+        landmark: Prediction hour closing the observation window.
+        path: Staged private PNG destination.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator
+
+    last = hourly.xs(landmark, level="icu_hour")
+    starts = (landmark - last["time_since_treatment_hours"]).sort_values(kind="stable")
+    examples = [
+        (
+            starts.index[round((len(starts) - 1) * q)],
+            starts.iloc[round((len(starts) - 1) * q)],
+        )
+        for q in (0.2, 0.5, 0.8)
+    ]
+
+    ink = "#183344"
+    observed_color = "#136F63"
+    carried_color = "#2C73B8"
+    accent = "#87438D"
+    grid_color = "#E5EBF0"
+    rows = [
+        ("map", "MAP\n(mmHg)", "map_missing", 65.0),
+        ("lactate", "Lactate\n(mmol/L)", "lactate_missing", None),
+        ("sofa_score", "SOFA\n(points)", None, None),
+        ("vasopressor_status", "Pressor &\nvent status", None, None),
+    ]
+
+    fig = Figure(figsize=(14, 8.6))
+    fig.subplots_adjust(
+        left=0.11, right=0.98, top=0.86, bottom=0.12, wspace=0.15, hspace=0.22
+    )
+    axes = fig.subplots(len(rows), len(examples), sharex=True, sharey="row")
+    fig.suptitle(
+        "Unified ICU hourly time series during observation",
+        weight="bold",
+        size=18,
+        color=ink,
+        y=0.96,
+    )
+    fig.text(
+        0.5,
+        0.915,
+        "Aligned across vitals, labs, SOFA, ventilation, and treatment timing "
+        "(relative hours only).",
+        ha="center",
+        color=ink,
+        size=10.5,
+    )
+    xticks = sorted({round(landmark * i / 6) for i in range(7)})
+
+    for col, (stay, start_hour) in enumerate(examples):
+        sample = hourly.loc[stay]
+        hours = sample.index
+        axes[0, col].set_title(
+            f"Stay {col + 1}  ·  first dose {start_hour:.1f} h",
+            loc="left",
+            weight="bold",
+            color=ink,
+            pad=10,
+        )
+        for row_idx, (field, label, miss_col, ref_line) in enumerate(rows):
+            ax = axes[row_idx, col]
+            if field == "vasopressor_status":
+                active = sample["vasopressor_status"].eq(1)
+                initiated = sample["vasopressor_initiated"].eq(1)
+                invasive = sample["mechanical_ventilation"].eq(1)
+                ax.step(
+                    hours,
+                    initiated.astype(float),
+                    where="post",
+                    color="#7FA6C9",
+                    lw=1.6,
+                    ls=":",
+                )
+                ax.bar(
+                    hours[active],
+                    0.75,
+                    width=0.75,
+                    bottom=0.0,
+                    color=observed_color,
+                    alpha=0.85,
+                    align="center",
+                )
+                ax.bar(
+                    hours[invasive],
+                    0.22,
+                    width=0.75,
+                    bottom=1.08,
+                    color="#C26A2D",
+                    alpha=0.85,
+                    align="center",
+                )
+                ax.set_yticks([0.38, 1.19])
+                ax.set_yticklabels(["Pressor", "Invasive"] if col == 0 else [])
+                ax.set_ylim(-0.08, 1.45)
+            elif field == "sofa_score":
+                vals = sample[field].astype(float)
+                ax.step(hours, vals, where="post", color=ink, lw=1.8)
+                ax.plot(hours, vals, "o", ms=3.5, color=ink)
+                ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=4))
+                ax.margins(y=0.18)
+            else:
+                vals = sample[field].astype(float)
+                missing = sample[miss_col].astype(bool)
+                ax.plot(hours, vals, lw=1.2, color="#ABBCCB")
+                ax.plot(hours, vals.where(~missing), "o", ms=4.2, color=observed_color)
+                ax.plot(
+                    hours,
+                    vals.where(missing),
+                    "s",
+                    ms=3.8,
+                    mfc="white",
+                    mec=carried_color,
+                )
+                if ref_line is not None:
+                    ax.axhline(ref_line, color="#B64E4E", lw=1.0, ls="--", alpha=0.8)
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=3))
+                ax.margins(y=0.2)
+
+            ax.axvline(start_hour, color=accent, ls="--", lw=1.2, alpha=0.85)
+            ax.set_xlim(-0.6, landmark + 0.6)
+            ax.set_xticks(xticks)
+            ax.set_axisbelow(True)
+            ax.grid(axis="y", color=grid_color)
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.tick_params(colors=ink, length=0, labelsize=9)
+            if col == 0:
+                ax.set_ylabel(label, color=ink, labelpad=10)
+            if row_idx == len(rows) - 1:
+                ax.set_xlabel("Hours since ICU admission", color=ink)
+
+    handles = [
+        Line2D([], [], ls="", marker="o", color=observed_color, label="Observed"),
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker="s",
+            color=carried_color,
+            mfc="white",
+            label="Carried forward",
+        ),
+        Line2D([], [], color="#7FA6C9", lw=1.6, ls=":", label="Initiated"),
+        Line2D([], [], color=observed_color, lw=6, label="Running pressor"),
+        Line2D([], [], color="#C26A2D", lw=6, label="Invasive vent"),
+        Line2D([], [], color=accent, ls="--", lw=1.4, label="First dose"),
+    ]
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        ncol=len(handles),
+        frameon=False,
+        bbox_to_anchor=(0.5, 0.015),
+        labelcolor=ink,
+    )
+    fig.savefig(path, format="png", dpi=160)
