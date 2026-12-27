@@ -440,6 +440,44 @@ tables and SOFA audit flags.
   `figures/time_series_overview.png` (three de-identified stays aligned on
   relative hours).
 
+### Patient-level splitting and leakage-safe preprocessing
+
+After building the unified raw time-series tensor, split unique patients and
+fit imputation/scaling parameters strictly on the training split offline.
+
+```bash
+venv/bin/python -m src.preprocessing.extract_cohort --config config.yaml --split-preprocess
+venv/bin/python -m pytest -q -rs tests/test_split_preprocess.py
+```
+
+The splitter ([split_preprocess.py](../src/preprocessing/split_preprocess.py))
+reads `experiment.random_seed`, `train_fraction`, `val_fraction`,
+`test_fraction` and `stratify_by` from the configuration:
+
+- **Patient-level stratified split** — Assigns unique `subject_id` values to
+  train, validation and test splits stratified by `mortality_28day`. Stores
+  `sofa_threshold_supported` in the split CSV for sensitivity reporting only,
+  never as a predictor.
+- **Training-only fitting and transform** — Partitions the 84 tensor features
+  into 35 continuous/ordinal features, 2 nullable binary ventilation indicators
+  (`mechanical_ventilation`, `noninvasive_ventilation`) and 47 binary/one-hot/flag
+  features. Imputes continuous gaps with training-set observed medians, fills
+  the two nullable binary flags with `0.0`, and z-scores only the 35 continuous
+  features using means and standard deviations computed on observed
+  (pre-imputation) training cells. Binary and one-hot columns stay in `{0, 1}`.
+  Validation and test splits are transformed without refitting, keeping the
+  original `valid_mask` and pre-fill `*_missing` indicators intact.
+- **Automated leakage audit** — Checks zero patient and stay overlap across
+  splits, invariance of fitted parameters and transformed training values under
+  extreme validation/test perturbations, finite outputs, unscaled binary
+  columns, exclusion of forbidden non-predictor columns and hour bounds at or
+  before the landmark.
+- **Outputs** — Writes private owner-only files:
+  `data/split_assignments_24h.csv`, `data/preprocessor_24h.pkl.gz`,
+  `data/preprocessed_{train,val,test}_24h.pkl.gz` (gzipped pickles with
+  `source_tensor_indices` referencing the raw tensor),
+  `results/split_summary.json` and `results/leakage_audit.json`.
+
 ### Checking SOFA source timestamps
 
 [Laboratory chart and storage times](https://mimic.mit.edu/docs/iv/modules/hosp/labevents.html) describe different events. This check asks whether the selected SOFA threshold has supporting documentation by the landmark. Run the estimate first and review any sources that exceed the configured job cap.

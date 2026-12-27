@@ -30,6 +30,7 @@ from .review_sofa import review_sofa
 from .sofa import build_sofa
 from .sofa_audit import audit_sofa
 from .sofa_source import SOFA, sofa_query
+from .split_preprocess import build_split_and_preprocess
 from .timeseries import build_timeseries
 from .vital_source import VITALS, vital_query
 from .vitals import build_vitals
@@ -276,6 +277,11 @@ def main() -> int:
         action="store_true",
         help="Merge verified hourly feature tables into a raw time-series offline.",
     )
+    operation.add_argument(
+        "--split-preprocess",
+        action="store_true",
+        help="Create patient-level splits and train-only preprocessed datasets.",
+    )
     for name, (_, _, label) in MEASUREMENTS.items():
         operation.add_argument(
             f"--extract-{name}",
@@ -330,7 +336,12 @@ def main() -> int:
     if audit_budget is not None and not (args.audit_sofa or args.resume_audit):
         parser.error("--audit-budget-gib requires --audit-sofa or --resume-audit.")
     selected = None
-    offline = args.review_local or args.build_windows or args.build_timeseries
+    offline = (
+        args.review_local
+        or args.build_windows
+        or args.build_timeseries
+        or args.split_preprocess
+    )
     for name, (_, _, label) in MEASUREMENTS.items():
         extract = getattr(args, f"extract_{name}")
         resume = getattr(args, f"resume_{name}")
@@ -389,6 +400,21 @@ def main() -> int:
                 f"Sequence lengths unique={report['sequence_lengths']['unique']}. "
                 f"Landmark timing mismatches={mismatches}."
             )
+        elif args.split_preprocess:
+            result = build_split_and_preprocess(config)
+            summary = result["split_summary"]
+            audit = result["leakage_audit"]
+            splits = summary["splits"]
+            logger.info(
+                "Saved patient-level splits: "
+                f"train={splits['train']['n_stays']:,} "
+                f"({splits['train']['mortality_28day_rate']:.4f}), "
+                f"val={splits['val']['n_stays']:,} "
+                f"({splits['val']['mortality_28day_rate']:.4f}), "
+                f"test={splits['test']['n_stays']:,} "
+                f"({splits['test']['mortality_28day_rate']:.4f})."
+            )
+            logger.info(f"Leakage audit all_passed={audit['all_passed']}.")
         elif args.build_windows:
             report = build_windows(config)
             logger.info(

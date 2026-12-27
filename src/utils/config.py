@@ -1,5 +1,6 @@
 """Validated project settings shared by the local and BigQuery commands."""
 
+import math
 import os
 import re
 from pathlib import Path
@@ -125,6 +126,21 @@ class Config:
             raise ValueError(
                 "Schedule stability after prediction and SOFA after stability."
             )
+        seed = self.get("experiment.random_seed")
+        if type(seed) is not int or seed < 0:
+            raise ValueError("Set a non-negative integer for experiment.random_seed.")
+        fractions = [
+            self.get(f"experiment.{name}_fraction") for name in ("train", "val", "test")
+        ]
+        if any(
+            type(value) not in (int, float) or not 0 < value < 1 for value in fractions
+        ) or not math.isclose(sum(fractions), 1.0, abs_tol=1e-9):
+            raise ValueError(
+                "Set train, val, and test fractions in (0, 1) summing to 1.0."
+            )
+        stratify_by = self.get("experiment.stratify_by")
+        if not isinstance(stratify_by, str) or not stratify_by.strip():
+            raise ValueError("Set a non-empty column name for experiment.stratify_by.")
         for key, hours in (("window_hours", 24), ("fio2_lookback_hours", 4)):
             value = self.get(f"sofa_audit.{key}")
             if type(value) is not int or value != hours:
