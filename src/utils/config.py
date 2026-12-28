@@ -164,6 +164,7 @@ class Config:
             ):
                 raise ValueError(f"Invalid item IDs for sofa_audit.{key}.")
         self._validate_sofa_features()
+        self._validate_modeling()
         bounds = self.get("reporting.weight_review_kg")
         if (
             not isinstance(bounds, list)
@@ -174,6 +175,56 @@ class Config:
             raise ValueError(
                 "Set two increasing positive reporting.weight_review_kg bounds."
             )
+
+    def _validate_modeling(self) -> None:
+        lr = self.get("model.logistic_regression")
+        if lr is not None:
+            if not isinstance(lr, dict):
+                raise ValueError("Configure model.logistic_regression as a mapping.")
+            if lr.get("penalty") != "l2":
+                raise ValueError(
+                    "Use l2 penalty for model.logistic_regression.penalty."
+                )
+            c_grid = lr.get("c_grid")
+            if (
+                not isinstance(c_grid, list)
+                or not c_grid
+                or any(
+                    type(val) not in (int, float) or not 0 < val < float("inf")
+                    for val in c_grid
+                )
+            ):
+                raise ValueError(
+                    "Set positive finite values for model.logistic_regression.c_grid."
+                )
+            max_iter = lr.get("max_iter")
+            if type(max_iter) is not int or max_iter <= 0:
+                raise ValueError(
+                    "Set a positive integer for model.logistic_regression.max_iter."
+                )
+            solver = lr.get("solver")
+            if not isinstance(solver, str) or not solver.strip():
+                raise ValueError("Set model.logistic_regression.solver.")
+            if lr.get("class_weight") not in (None, "balanced"):
+                raise ValueError(
+                    "Set model.logistic_regression.class_weight to null or balanced."
+                )
+        n_samples = self.get("evaluation.bootstrap.n_samples")
+        if type(n_samples) is not int or n_samples <= 0:
+            raise ValueError(
+                "Set a positive integer for evaluation.bootstrap.n_samples."
+            )
+        ci_alpha = self.get("evaluation.bootstrap.ci_alpha")
+        if type(ci_alpha) not in (int, float) or not 0 < ci_alpha < 1:
+            raise ValueError("Set evaluation.bootstrap.ci_alpha in (0, 1).")
+        boot_seed = self.get("evaluation.bootstrap.random_seed")
+        if type(boot_seed) is not int or boot_seed < 0:
+            raise ValueError(
+                "Set a non-negative integer for evaluation.bootstrap.random_seed."
+            )
+        n_bins = self.get("evaluation.calibration.n_bins")
+        if type(n_bins) is not int or n_bins < 2:
+            raise ValueError("Set an integer >= 2 for evaluation.calibration.n_bins.")
 
     def _validate_sofa_features(self) -> None:
         chart = self.get("sofa_features.chart")

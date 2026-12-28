@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -663,4 +664,147 @@ def plot_time_series(hourly: pd.DataFrame, landmark: int, path: Path) -> None:
         bbox_to_anchor=(0.5, 0.015),
         labelcolor=ink,
     )
+    fig.savefig(path, format="png", dpi=160)
+
+
+def plot_calibration_curve(
+    calibration: dict[str, Any],
+    y_prob: pd.Series | Any,
+    model_label: str,
+    auroc: float,
+    brier: float,
+    path: Path,
+) -> None:
+    """Plot a reliability diagram and predicted-probability distribution.
+
+    Args:
+        calibration: Bin statistics dict returned by calibration_bins.
+        y_prob: Predicted positive-class probabilities for the evaluated split.
+        model_label: Display name for the model.
+        auroc: Evaluated AUROC shown in the subtitle.
+        brier: Evaluated Brier score shown in the subtitle.
+        path: Staged private PNG destination.
+    """
+    from matplotlib.figure import Figure
+
+    ink = "#183344"
+    primary = "#136F63"
+    grid_color = "#E5EBF0"
+    bins = [row for row in calibration["bins"] if row["count"] > 0]
+    preds = [row["mean_predicted"] for row in bins]
+    obs = [row["observed_rate"] for row in bins]
+    counts = [row["count"] for row in bins]
+
+    fig = Figure(figsize=(8.0, 6.8))
+    fig.subplots_adjust(left=0.13, right=0.96, top=0.84, bottom=0.11, hspace=0.22)
+    top, bottom = fig.subplots(2, 1, sharex=True, height_ratios=[2.4, 1.0])
+
+    fig.suptitle(f"{model_label} calibration curve", weight="bold", size=16, color=ink)
+    fig.text(
+        0.5,
+        0.895,
+        f"Validation set  ·  AUROC {auroc:.3f}  ·  "
+        f"Brier {brier:.4f}  ·  ECE {calibration['ece']:.4f}",
+        ha="center",
+        color=ink,
+        size=10.5,
+    )
+
+    top.plot([0, 1], [0, 1], ls="--", color="#7F8C9B", lw=1.3, label="Perfect")
+    top.plot(preds, obs, "-o", color=primary, lw=2.0, ms=6.5, label=model_label)
+    for x, y, count in zip(preds, obs, counts):
+        top.annotate(
+            f"n={count}",
+            (x, y),
+            textcoords="offset points",
+            xytext=(0, 8),
+            ha="center",
+            fontsize=7.5,
+            color="#41536A",
+        )
+    top.set_ylabel("Observed 28-day mortality", color=ink)
+    top.set_ylim(-0.04, 1.05)
+    top.set_xlim(-0.02, 1.02)
+    top.grid(color=grid_color)
+    top.spines[["top", "right"]].set_visible(False)
+    top.legend(loc="upper left", frameon=False, labelcolor=ink)
+
+    bottom.hist(y_prob, bins=20, range=(0, 1), color="#2C73B8", alpha=0.8, ec="white")
+    bottom.set_ylabel("Stays", color=ink)
+    bottom.set_xlabel("Predicted probability of 28-day mortality", color=ink)
+    bottom.grid(axis="y", color=grid_color)
+    bottom.spines[["top", "right"]].set_visible(False)
+    fig.savefig(path, format="png", dpi=160)
+
+
+def plot_feature_importance(
+    coef_df: pd.DataFrame,
+    model_label: str,
+    path: Path,
+    top_k: int = 20,
+) -> None:
+    """Plot top standardized model coefficients with 95% bootstrap CIs.
+
+    Args:
+        coef_df: Coefficient table sorted by |coef| with ci_lower and ci_upper.
+        model_label: Display name for the model.
+        path: Staged private PNG destination.
+        top_k: Number of top features by absolute coefficient to plot.
+    """
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+
+    subset = coef_df.head(top_k).iloc[::-1]
+    ink = "#183344"
+    risk_color = "#B64E4E"
+    prot_color = "#136F63"
+    colors = [risk_color if v >= 0 else prot_color for v in subset["coef"]]
+
+    fig = Figure(figsize=(9.5, 0.36 * len(subset) + 2.1))
+    ax = fig.subplots()
+    fig.subplots_adjust(left=0.33, right=0.96, top=0.86, bottom=0.12)
+    fig.suptitle(
+        f"{model_label} top {len(subset)} coefficients",
+        weight="bold",
+        size=15,
+        color=ink,
+    )
+    fig.text(
+        0.5,
+        0.905,
+        "Standardized log-odds coefficients with 95% patient-level bootstrap CIs.",
+        ha="center",
+        color=ink,
+        size=10,
+    )
+
+    y_pos = list(range(len(subset)))
+    xerr_low = subset["coef"] - subset["ci_lower"]
+    xerr_high = subset["ci_upper"] - subset["coef"]
+    ax.axvline(0.0, ls="--", color="#7F8C9B", lw=1.2)
+    for idx, (y, val, lo, hi, color) in enumerate(
+        zip(y_pos, subset["coef"], xerr_low, xerr_high, colors)
+    ):
+        ax.errorbar(
+            val,
+            y,
+            xerr=[[max(0.0, lo)], [max(0.0, hi)]],
+            fmt="o",
+            color=color,
+            ecolor=color,
+            elinewidth=1.6,
+            capsize=3,
+            ms=5.5,
+        )
+    ax.set_yticks(y_pos, subset["feature"])
+    ax.set_xlabel("Log-odds coefficient per 1-SD change (binary: 0 -> 1)", color=ink)
+    ax.grid(axis="x", color="#E5EBF0")
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.tick_params(colors=ink, labelsize=9)
+    handles = [
+        Line2D([], [], ls="", marker="o", color=risk_color, label="Higher mortality"),
+        Line2D([], [], ls="", marker="o", color=prot_color, label="Lower mortality"),
+    ]
+    ax.legend(handles=handles, loc="lower right", frameon=False, labelcolor=ink)
     fig.savefig(path, format="png", dpi=160)
